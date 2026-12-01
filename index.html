@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#061018">
+<title>CARRIER AI OPS</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three/build/three.module.js","three/addons/":"./vendor/three/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="scene"></div>
+<div id="labels"></div>
+
+<header id="top">
+  <div class="brand">
+    <div class="logo"><span class="glyph">▲</span>CARRIER <b>AI OPS</b></div>
+    <div class="sub">TASK FORCE · DEMO SYSTEMS MONITOR</div>
+  </div>
+  <div class="clock"><div id="clk">--:--:--</div><div id="clkd">CST</div></div>
+  <div class="fleet" id="fleet">
+    <div><span>ACTIVE</span><b id="f-active">0</b></div>
+    <div><span>QUEUE</span><b id="f-queue">0</b></div>
+    <div><span>LAUNCHED</span><b id="f-dep">0</b></div>
+    <div><span>LINK</span><b id="f-link">--</b></div>
+  </div>
+</header>
+
+<section id="board">
+  <div class="bh"><span class="bt">LAUNCH / RECOVERY</span><span class="bs">JOBS · LIVE</span></div>
+  <div class="row head"><span>TIME</span><span>SORTIE</span><span>MISSION</span><span>SPOT</span><span>STATUS</span></div>
+  <div id="rows"></div>
+</section>
+
+<nav id="nav">
+  <button data-go="overview" class="on">OVERVIEW</button>
+  <button data-go="A">A ISLAND</button>
+  <button data-go="B">B HANGAR</button>
+  <button data-go="C">C CATS</button>
+  <button data-go="D">D LANDING</button>
+  <button data-go="E">E LIFTS</button>
+  <button id="cine" class="on">CINEMATIC</button>
+  <a id="demo" href="?demo=1">DEMO</a>
+</nav>
+
+<div id="ticker"><div id="tick-inner">CARRIER AI OPS ONLINE</div></div>
+<div id="demo-badge">DEMO MODE · SIMULATED OPS</div>
+<div id="vignette"></div>
+<div id="boot"><div class="b1">CARRIER AI OPS</div><div class="b2" id="boot-msg">TAKING STATIONS…</div></div>
+<script>window.__CARRIER_PUBLIC = true;</script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
