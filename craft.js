@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { cloneModel } from './models.js';
+
+function ground(obj, fallback = 1.05) {
+  return (obj && obj.userData && obj.userData.ground != null) ? obj.userData.ground : fallback;
+}
 
 function mat(color, opts = {}) {
   return new THREE.MeshStandardMaterial({
@@ -10,6 +15,9 @@ function mat(color, opts = {}) {
 
 export function makeJet(opts = {}) {
   const folded = !!opts.folded;
+  const models = opts.models || {};
+  const key = folded ? 'jetFolded' : 'jet';
+  if (models[key]) return cloneModel(models[key]);
   const g = new THREE.Group();
   const bodyMat = mat(0x5a6268, { r: 0.38, m: 0.42, env: 1.1 });
   const wingMat = mat(0x4c545a, { r: 0.4, m: 0.35 });
@@ -121,7 +129,9 @@ export function makeJet(opts = {}) {
   return g;
 }
 
-export function makeHeli() {
+export function makeHeli(opts = {}) {
+  const models = opts.models || {};
+  if (models.heli) return cloneModel(models.heli);
   const g = new THREE.Group();
   const bodyMat = mat(0x4e5854, { r: 0.45, m: 0.3 });
   const fus = new THREE.Mesh(new THREE.CapsuleGeometry(0.7, 3.5, 6, 12), bodyMat);
@@ -175,7 +185,9 @@ export function makeHeli() {
   return g;
 }
 
-export function makeCrew(color) {
+export function makeCrew(color, opts = {}) {
+  const models = opts.models || {};
+  if (models.crew) return cloneModel(models.crew);
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.52, 4, 6), mat(color, { r: 0.72, m: 0.05 }));
   body.position.y = 0.68;
@@ -192,7 +204,8 @@ export function makeCrew(color) {
   return g;
 }
 
-function makeTractor() {
+function makeTractor(opts = {}) {
+  if (opts.models && opts.models.tractor) return cloneModel(opts.models.tractor);
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.7, 2.6), mat(0xc8a020, { r: 0.5, m: 0.15 }));
   body.position.y = 0.55;
@@ -210,7 +223,8 @@ function makeTractor() {
   return g;
 }
 
-function makeFireTruck() {
+function makeFireTruck(opts = {}) {
+  if (opts.models && opts.models.truck) return cloneModel(opts.models.truck);
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.1, 4.2), mat(0xc02828, { r: 0.48, m: 0.12 }));
   body.position.y = 0.85;
@@ -274,22 +288,23 @@ function steamSystem(scene, max = 80) {
 
 export function createOps(scene, cv, opts = {}) {
   const low = !!opts.low;
+  const models = opts.models || {};
   const jets = [];
   const pool = [];
   const park = [];
   const crew = [];
   const steam = steamSystem(scene, low ? 36 : 110);
 
-  const heli = makeHeli();
+  const heli = makeHeli({ models });
   heli.position.copy(cv.pad.position);
-  heli.position.y = cv.deckY + 1.15;
+  heli.position.y = cv.deckY + ground(heli, 1.15);
   heli.visible = false;
   scene.add(heli);
 
   const colors = [0xe8c84a, 0x3dbe6a, 0xe8e8e8, 0xd4483a, 0x3aa0e8];
   const crewHome = [];
   for (let i = 0; i < (low ? 8 : 16); i++) {
-    const c = makeCrew(colors[i % colors.length]);
+    const c = makeCrew(colors[i % colors.length], { models });
     const hx = (i % 2 ? 14 : -14) + (i % 5) * 1.2;
     const hz = -40 + i * 9;
     c.position.set(hx, cv.deckY + 0.05, hz);
@@ -301,11 +316,11 @@ export function createOps(scene, cv, opts = {}) {
     crewHome.push(c);
   }
 
-  const tractor = makeTractor();
+  const tractor = makeTractor({ models });
   tractor.position.set(18, cv.deckY, 40);
   tractor.rotation.y = Math.PI;
   scene.add(tractor);
-  const truck = makeFireTruck();
+  const truck = makeFireTruck({ models });
   truck.position.set(18, cv.deckY, -28);
   truck.rotation.y = -0.2;
   scene.add(truck);
@@ -313,7 +328,7 @@ export function createOps(scene, cv, opts = {}) {
   function allocJet() {
     let j = pool.pop();
     if (!j) {
-      j = { obj: makeJet(), mode: 'idle' };
+      j = { obj: makeJet({ models }), mode: 'idle' };
       scene.add(j.obj);
     }
     j.obj.visible = true;
@@ -333,7 +348,7 @@ export function createOps(scene, cv, opts = {}) {
 
   function setHangarPark(n) {
     while (park.length < n) {
-      const p = makeJet({ folded: true });
+      const p = makeJet({ folded: true, models });
       p.scale.setScalar(0.92);
       cv.parkRoot.add(p);
       park.push(p);
@@ -341,7 +356,7 @@ export function createOps(scene, cv, opts = {}) {
     park.forEach((p, i) => {
       p.visible = i < n;
       const row = i % 2, col = Math.floor(i / 2);
-      p.position.set(row * 3.4 - 1.4, 0.7, -16 + col * 10);
+      p.position.set(row * 3.4 - 1.4, ground(p, 0.7), -16 + col * 10);
       p.rotation.set(0, (row ? 1 : -1) * 0.08, 0);
     });
   }
@@ -353,15 +368,15 @@ export function createOps(scene, cv, opts = {}) {
   ];
   spots.forEach(([x, z], i) => {
     if (low && i > 3) return;
-    const p = makeJet({ folded: true });
-    p.position.set(x, cv.deckY + 1.05, z);
+    const p = makeJet({ folded: true, models });
+    p.position.set(x, cv.deckY + ground(p, 1.05), z);
     p.rotation.y = Math.PI;
     scene.add(p);
     deckPark.push(p);
   });
 
   const elevJets = cv.elevators.map((e) => {
-    const j = makeJet();
+    const j = makeJet({ models });
     j.visible = false;
     scene.add(j);
     return { j, e, on: false };
@@ -377,7 +392,7 @@ export function createOps(scene, cv, opts = {}) {
     j.t = 0;
     j.model = model;
     j.cat = cat;
-    j.obj.position.set(cat.x, cv.deckY + 1.0, cat.z0 + 4);
+    j.obj.position.set(cat.x, cv.deckY + ground(j.obj, 1.0), cat.z0 + 4);
     j.obj.rotation.set(0, 0, 0);
     if (j.obj.userData.nozzle) j.obj.userData.nozzle.material.emissiveIntensity = 2.4;
     if (j.obj.userData.flame) j.obj.userData.flame.material.opacity = 0.85;
@@ -420,8 +435,8 @@ export function createOps(scene, cv, opts = {}) {
       const id = ev.id;
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      if (ev.terminal === 'C' || ev.model === 'LLM' || ev.model === 'LLM') launchFromCat(0, ev.model || 'LLM');
-      else if (ev.terminal === 'D' && (ev.model || '').indexOf('HELO') < 0) recoverLanding(ev.model || 'IMAGE');
+      if (ev.terminal === 'C' || ev.model === 'INKLING' || ev.model === 'INKLING-2' || ev.model === 'LLM') launchFromCat(0, ev.model || 'INKLING');
+      else if (ev.terminal === 'D' && (ev.model || '').indexOf('BONSAI') < 0) recoverLanding(ev.model || 'Z-IMAGE');
       else if (ev.terminal === 'E') launchFromCat(1, ev.model || 'TRELLIS.2');
       else if (ev.terminal === 'D') recoverLanding(ev.model);
     }
@@ -430,11 +445,11 @@ export function createOps(scene, cv, opts = {}) {
       for (const k of seen) if (!keep.has(k)) seen.delete(k);
     }
 
-    if (ink.busy && !inkBusy) launchFromCat(1, 'LLM');
+    if (ink.busy && !inkBusy) launchFromCat(1, 'INKLING-2');
     inkBusy = !!ink.busy;
 
     if (z.current && z.queue_running > 0 && !jets.some((j) => j.mode === 'land')) {
-      recoverLanding(z.current.model || 'IMAGE');
+      recoverLanding(z.current.model || 'Z-IMAGE');
     }
 
     heliOn = q.busy ? 1 : 0;
@@ -513,7 +528,7 @@ export function createOps(scene, cv, opts = {}) {
 
     elevJets.forEach((ej) => {
       if (!ej.on) return;
-      ej.j.position.set(ej.e.plat.position.x, ej.e.plat.position.y + 1.05, ej.e.plat.position.z);
+      ej.j.position.set(ej.e.plat.position.x, ej.e.plat.position.y + ground(ej.j, 1.05), ej.e.plat.position.z);
       ej.j.rotation.set(0, Math.PI / 2, 0);
     });
 
@@ -525,7 +540,7 @@ export function createOps(scene, cv, opts = {}) {
         const z = THREE.MathUtils.lerp(j.cat.z0 + 4, j.cat.z1 + 8, u * u);
         j.obj.position.x = j.cat.x;
         j.obj.position.z = z;
-        j.obj.position.y = cv.deckY + 1.0 + (u > 0.72 ? Math.pow((u - 0.72) / 0.28, 2) * 18 : 0);
+        j.obj.position.y = cv.deckY + ground(j.obj, 1.0) + (u > 0.72 ? Math.pow((u - 0.72) / 0.28, 2) * 18 : 0);
         j.obj.rotation.x = u > 0.72 ? -0.28 * ((u - 0.72) / 0.28) : 0;
         if (j.obj.userData.flame) {
           j.obj.userData.flame.material.opacity = 0.5 + Math.random() * 0.5;
@@ -546,8 +561,9 @@ export function createOps(scene, cv, opts = {}) {
         const u = Math.min(1, j.t / 5.5);
         const z = THREE.MathUtils.lerp(-220, -70, u);
         const x = -6 + (z + 40) * Math.tan(ang);
-        const yAir = THREE.MathUtils.lerp(28, 1.0, Math.min(1, u / 0.72));
-        j.obj.position.set(x, cv.deckY + (u < 0.72 ? yAir : 1.0), z);
+        const yG = ground(j.obj, 1.0);
+        const yAir = THREE.MathUtils.lerp(28, yG, Math.min(1, u / 0.72));
+        j.obj.position.set(x, cv.deckY + (u < 0.72 ? yAir : yG), z);
         j.obj.rotation.set(u < 0.72 ? 0.14 * (1 - u / 0.72) : 0, ang, 0);
         if (j.obj.userData.gear) j.obj.userData.gear.visible = true;
         if (u >= 0.72 && u < 0.74) steam.burst(j.obj.position, 12, 0.6);

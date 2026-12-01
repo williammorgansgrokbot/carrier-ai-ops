@@ -259,21 +259,21 @@ function interpStation(a, b, u) {
 
 function loftHull(low) {
   const key = [
-    { z: -166.5, keel: -8.8, wl: 15.2, mid: 16.8, sh: 17.6, sy: 17.85, bulb: 0 },
-    { z: -158, keel: -10.6, wl: 16.6, mid: 18.0, sh: 18.4, sy: 17.95, bulb: 0 },
-    { z: -130, keel: -11.4, wl: 17.6, mid: 18.8, sh: 19.0, sy: 18.05, bulb: 0 },
-    { z: -90, keel: -11.6, wl: 18.2, mid: 19.2, sh: 19.3, sy: 18.1, bulb: 0 },
-    { z: -40, keel: -11.7, wl: 18.4, mid: 19.4, sh: 19.5, sy: 18.15, bulb: 0 },
-    { z: 10, keel: -11.6, wl: 18.3, mid: 19.3, sh: 19.4, sy: 18.15, bulb: 0 },
-    { z: 55, keel: -11.4, wl: 17.8, mid: 18.8, sh: 19.0, sy: 18.2, bulb: 0 },
-    { z: 95, keel: -11.0, wl: 16.4, mid: 17.6, sh: 18.2, sy: 18.25, bulb: 0 },
-    { z: 125, keel: -10.2, wl: 14.8, mid: 16.2, sh: 22.0, sy: 18.35, bulb: 0.05 },
-    { z: 146, keel: -8.6, wl: 11.0, mid: 13.0, sh: 18.5, sy: 18.45, bulb: 0.25 },
-    { z: 158, keel: -6.8, wl: 7.2, mid: 9.0, sh: 14.0, sy: 18.3, bulb: 0.7 },
-    { z: 166, keel: -5.2, wl: 4.4, mid: 6.0, sh: 9.0, sy: 17.6, bulb: 1.0 },
-    { z: 171, keel: -6.8, wl: 3.6, mid: 2.8, sh: 1.6, sy: 10.5, bulb: 1.0 },
-    { z: 175.5, keel: -5.0, wl: 2.2, mid: 1.6, sh: 0.35, sy: 6.2, bulb: 0.85 },
-    { z: 178.8, keel: -2.2, wl: 0.55, mid: 0.4, sh: 0.12, sy: 2.4, bulb: 0.3 },
+    { z: -166.5, keel: -8.8, wl: 15.8, mid: 17.4, sh: 18.4, sy: 17.9, bulb: 0 },
+    { z: -158, keel: -10.6, wl: 17.0, mid: 18.5, sh: 19.0, sy: 17.98, bulb: 0 },
+    { z: -130, keel: -11.4, wl: 18.0, mid: 19.3, sh: 19.6, sy: 18.08, bulb: 0 },
+    { z: -90, keel: -11.6, wl: 18.6, mid: 19.7, sh: 19.9, sy: 18.12, bulb: 0 },
+    { z: -40, keel: -11.7, wl: 18.8, mid: 19.9, sh: 20.1, sy: 18.16, bulb: 0 },
+    { z: 10, keel: -11.6, wl: 18.7, mid: 19.8, sh: 20.0, sy: 18.16, bulb: 0 },
+    { z: 55, keel: -11.4, wl: 18.2, mid: 19.3, sh: 19.6, sy: 18.22, bulb: 0 },
+    { z: 95, keel: -11.0, wl: 16.8, mid: 18.1, sh: 18.8, sy: 18.28, bulb: 0 },
+    { z: 125, keel: -10.2, wl: 15.2, mid: 16.8, sh: 22.2, sy: 18.38, bulb: 0.08 },
+    { z: 146, keel: -8.8, wl: 11.6, mid: 13.6, sh: 18.8, sy: 18.48, bulb: 0.3 },
+    { z: 158, keel: -7.0, wl: 7.8, mid: 9.6, sh: 14.6, sy: 18.32, bulb: 0.75 },
+    { z: 166, keel: -5.4, wl: 5.0, mid: 6.6, sh: 9.6, sy: 17.7, bulb: 1.05 },
+    { z: 171, keel: -6.6, wl: 4.0, mid: 3.4, sh: 2.4, sy: 11.2, bulb: 1.05 },
+    { z: 175.5, keel: -4.8, wl: 2.6, mid: 2.0, sh: 0.7, sy: 6.8, bulb: 0.9 },
+    { z: 178.8, keel: -2.0, wl: 0.7, mid: 0.55, sh: 0.18, sy: 2.8, bulb: 0.35 },
   ];
   const steps = low ? 10 : 14;
   const nSeg = low ? 18 : 28;
@@ -499,10 +499,11 @@ function addRailing(parent, matRail, matPost, from, to, y, height = 0.85, spacin
   parent.add(mid);
 }
 
-function buildIsland(night, low, mats) {
+function buildIsland(night, low, mats, models) {
   const { isle, dark, steel, accent, winMat, radarLit } = mats;
   const island = new THREE.Group();
   island.position.set(20.5, DECK_Y, -18);
+  // TRELLIS island was too shardy for close-ups; keep procedural island + AI radar.
 
   // 010 / deckhouse base with slight setbacks
   island.add(box(isle, 0, 2.1, 0, 15.4, 4.2, 30.5));
@@ -574,15 +575,21 @@ function buildIsland(night, low, mats) {
   const lamp = mat(0xfff2c8, { roughness: 0.3, metalness: 0.2, emissive: 0xffe8a0, ei: night ? 1.6 : 0.1 });
   island.add(mesh(new THREE.SphereGeometry(0.16, 8, 8), lamp, 0.0, 29.7, 3.6));
 
-  // radars
+  // radars (AI array when available)
   const radar = new THREE.Group();
   radar.position.set(0, 31.6, -1);
   island.add(radar);
-  const arm = mesh(new THREE.BoxGeometry(9.2, 0.16, 0.7), radarLit, 0, 0, 0);
-  radar.add(arm);
-  const dish = mesh(new THREE.CylinderGeometry(1.7, 1.7, 0.22, 18), accent, 0, 1.2, 0, Math.PI / 2, 0, 0);
-  radar.add(dish);
-  radar.add(mesh(new THREE.TorusGeometry(1.65, 0.05, 6, 18), steel, 0, 1.2, 0, Math.PI / 2, 0, 0));
+  if (models && models.radar) {
+    const r1 = models.radar.clone(true);
+    r1.scale.setScalar(0.72);
+    radar.add(r1);
+  } else {
+    const arm = mesh(new THREE.BoxGeometry(9.2, 0.16, 0.7), radarLit, 0, 0, 0);
+    radar.add(arm);
+    const dish = mesh(new THREE.CylinderGeometry(1.7, 1.7, 0.22, 18), accent, 0, 1.2, 0, Math.PI / 2, 0, 0);
+    radar.add(dish);
+    radar.add(mesh(new THREE.TorusGeometry(1.65, 0.05, 6, 18), steel, 0, 1.2, 0, Math.PI / 2, 0, 0));
+  }
 
   const radar2 = new THREE.Group();
   radar2.position.set(0, 34.4, -1);
@@ -597,6 +604,7 @@ export function buildCarrier(scene, opts = {}) {
   const low = !!opts.low;
   const night = !!opts.night;
   const dusk = !!opts.dusk;
+  const models = opts.models || {};
   const root = new THREE.Group();
   root.name = 'carrier';
   scene.add(root);
@@ -833,7 +841,7 @@ export function buildCarrier(scene, opts = {}) {
   parkRoot.position.set(2.2, -4.85, 0);
   hangar.add(parkRoot);
 
-  const { island, radar, radar2 } = buildIsland(night, low, { isle, dark, steel, accent, winMat, radarLit });
+  const { island, radar, radar2 } = buildIsland(night, low, { isle, dark, steel, accent, winMat, radarLit }, models);
   root.add(island);
 
   // nav / flood on island

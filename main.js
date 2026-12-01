@@ -9,6 +9,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { buildOcean } from './ocean.js';
 import { buildCarrier, updateCarrier } from './ship.js';
 import { createOps } from './craft.js';
+import { loadModels } from './models.js';
 
 const Q = new URLSearchParams(location.search);
 const PUBLIC = !!window.__CARRIER_PUBLIC || /\.github\.io$/i.test(location.hostname);
@@ -47,11 +48,7 @@ camera.position.set(102, 42, -118);
 say('CHARTING SEAS…');
 const ocean = buildOcean(renderer, scene, { night: NIGHT, dusk: DUSK, low: LOW });
 
-say('BUILDING THE SHIP…');
-const cv = buildCarrier(scene, { night: NIGHT, dusk: DUSK, low: LOW });
-
-say('STATIONING AIR WING…');
-const ops = createOps(scene, cv, { night: NIGHT, dusk: DUSK, low: LOW });
+let cv, ops;
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -72,6 +69,7 @@ const SHOTS = {
   low: { pos: [90, 5.5, -30], tgt: [0, 10, 10] },
   top: { pos: [8, 310, 20], tgt: [0, 0, 10] },
   underside: { pos: [-40, 8.5, 40], tgt: [-28, 16, 20] },
+  jets: { pos: [36, 24, 22], tgt: [16, 19.2, 52] },
 };
 const SHOT = Q.get('shot');
 if (SHOT && SHOTS[SHOT]) {
@@ -120,18 +118,26 @@ const AREA = {
   E: { title: 'AIRCRAFT ELEVATORS', name: 'Workstation E · 3D', color: '#5dff9a' },
 };
 const panels = {};
-for (const k of Object.keys(AREA)) {
-  const div = document.createElement('div');
-  div.className = 'holo';
-  div.style.setProperty('--hc', AREA[k].color);
-  div.innerHTML = `<div class="hd"><span class="k">T-${k} ${AREA[k].title}</span><span class="st" data-st>--</span></div>
-    <div class="nm">${AREA[k].name}</div>
-    <div class="body" data-body></div>
-    <div class="mini" data-mini></div>`;
-  labelsEl.appendChild(div);
-  div.onclick = () => flyTo(k);
-  const o = { position: cv.focus[k].clone(), sx: null, sy: null, visible: true };
-  panels[k] = { div, o };
+let leadersSvg = null;
+function initPanels() {
+  leadersSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  leadersSvg.setAttribute('id', 'leaders');
+  leadersSvg.setAttribute('aria-hidden', 'true');
+  labelsEl.appendChild(leadersSvg);
+  for (const k of Object.keys(AREA)) {
+    const div = document.createElement('div');
+    div.className = 'holo docked compact';
+    div.dataset.k = k;
+    div.style.setProperty('--hc', AREA[k].color);
+    div.innerHTML = `<div class="hd"><span class="k">T-${k} ${AREA[k].title}</span><span class="st" data-st>--</span></div>
+      <div class="nm">${AREA[k].name}</div>
+      <div class="body" data-body></div>
+      <div class="mini" data-mini></div>`;
+    labelsEl.appendChild(div);
+    div.onclick = () => flyTo(k);
+    const o = { position: cv.focus[k].clone(), sx: null, sy: null, visible: true, pin: false };
+    panels[k] = { div, o };
+  }
 }
 
 function GB(n) { return n == null ? 'n/a' : (n / (1024 ** 3)).toFixed(1); }
@@ -171,7 +177,7 @@ function renderPanel(k, st) {
     if (M.note) body += `<div class="kv"><span>${M.note.slice(0, 80)}</span><b></b></div>`;
   } else if (k === 'C') {
     const ink = S.inkling || {};
-    body += kv('LLM', ink.online ? (ink.busy ? 'GENERATING' : 'READY') : 'OFFLINE');
+    body += kv('INKLING', ink.online ? (ink.busy ? 'GENERATING' : 'READY') : 'OFFLINE');
     body += kv('DECODE', tok(ink.decode_tok_s) + ' tok/s');
     body += kv('PREFILL', tok(ink.prefill_tok_s) + ' tok/s');
     body += kv('CONTEXT', ink.ctx_limit ? `${Math.round(ink.ctx_tokens || 0)}/${ink.ctx_limit}` : '—');
@@ -179,15 +185,15 @@ function renderPanel(k, st) {
   } else if (k === 'D') {
     const z = S.zimage || {}, q = S.qwen4b || {};
     const g = (M.gpus || [])[0] || {};
-    body += kv('IMAGE', z.online ? ((z.queue_running || 0) > 0 ? 'RECOVERING' : 'READY') : 'OFFLINE');
+    body += kv('Z-IMAGE', z.online ? ((z.queue_running || 0) > 0 ? 'RECOVERING' : 'READY') : 'OFFLINE');
     body += kv('QUEUE', `${z.queue_running || 0} run / ${z.queue_pending || 0} pend`);
-    body += kv('LLM', q.online ? (q.busy ? 'HELO ALOFT' : 'READY') : 'OFFLINE');
+    body += kv('BONSAI', q.online ? (q.busy ? 'HELO ALOFT' : 'READY') : 'OFFLINE');
     body += kv('GPU', `${pct(g.util_pct)} · ${g.temp_c != null ? Math.round(g.temp_c) + '°C' : '—'}`);
     body += bar(g.util_pct);
   } else if (k === 'E') {
     const c3 = S.comfy3d || {};
     const g = (M.gpus || [])[0] || {};
-    body += kv('3D', c3.online ? ((c3.queue_running || 0) > 0 ? 'LIFTING' : 'READY') : 'OFFLINE');
+    body += kv('COMFY3D', c3.online ? ((c3.queue_running || 0) > 0 ? 'LIFTING' : 'READY') : 'OFFLINE');
     body += kv('JOB', c3.current && c3.current.model ? c3.current.model : (c3.last_job && c3.last_job.model) || '—');
     body += kv('GPU', `${pct(g.util_pct)} · ${g.temp_c != null ? Math.round(g.temp_c) + '°C' : '—'}`);
     body += bar(g.util_pct);
@@ -217,11 +223,11 @@ const clkFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', h
 const dateFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'short', month: 'short', day: '2-digit', timeZoneName: 'short' });
 
 function flight(d) {
-  const code = { 'TRELLIS.2': 'TR', 'HUNYUAN3D': 'HY', 'IMAGE': 'IM', 'LLM': 'LM', '3D': '3D' }[d.model] || 'AI';
+  const code = { 'TRELLIS.2': 'TR', 'HUNYUAN3D': 'HY', 'Z-IMAGE': 'ZI', 'INKLING-2': 'IK', 'INKLING': 'IK', 'BONSAI-2.5-27B': 'BN' }[d.model] || 'AI';
   return `${d.terminal}${code} ${String(d.id).replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`;
 }
 function dest(model) {
-  return ({ 'TRELLIS.2': 'ELEVATOR → LAUNCH', 'HUNYUAN3D': 'ELEVATOR → LAUNCH', 'IMAGE': 'TRAP → WIRE', 'LLM': 'CAT SHOT', '3D': 'ELEVATOR → LAUNCH' })[model] || model || 'SORTIE';
+  return ({ 'TRELLIS.2': 'ELEVATOR → LAUNCH', 'HUNYUAN3D': 'ELEVATOR → LAUNCH', 'Z-IMAGE': 'TRAP → WIRE', 'INKLING-2': 'CAT SHOT', 'INKLING': 'CAT SHOT' })[model] || model || 'SORTIE';
 }
 function renderBoard(st) {
   const rows = (st.departures || []).slice().reverse().slice(0, 6);
@@ -305,8 +311,8 @@ function demoState() {
   };
   const r = (a, b) => a + Math.random() * (b - a);
   const eCur = job('e', 'E', el % 120 < 60 ? 'TRELLIS.2' : 'HUNYUAN3D', 34, 26, 2);
-  const dCur = job('d', 'D', 'IMAGE', 9, 5.5, 0);
-  const cCur = job('c', 'C', 'LLM', 28, 17, 5);
+  const dCur = job('d', 'D', 'Z-IMAGE', 9, 5.5, 0);
+  const cCur = job('c', 'C', 'INKLING-2', 28, 17, 5);
   const bBusy = (el % 40) < 14;
   const deps = demo.deps.slice(-14), events = demo.events.slice(-30);
   const macA = { total: 25769803776, used: r(10, 14) * 2 ** 30 };
@@ -319,7 +325,7 @@ function demoState() {
         last_job: deps.filter((d) => d.terminal === 'D' && d.end).slice(-1)[0] },
       inkling: { online: true, busy: !!cCur, in_flight: cCur ? 1 : 0, decode_tok_s: r(20, 23), prefill_tok_s: r(30000, 46000),
         ctx_tokens: 148000 + (el % 100) * 200, ctx_limit: 262144, requests: 388 + demo.events.filter((e) => e.terminal === 'C').length },
-      qwen4b: { online: true, busy: bBusy, in_flight: bBusy ? 1 : 0, slots: 1, models: ['llm'], model: 'llm' },
+      qwen4b: { online: true, busy: bBusy, in_flight: bBusy ? 1 : 0, slots: 1, models: ['bonsai-2.5-27b'], model: 'bonsai-2.5-27b' },
       dsh: { online: false }, ollama: { online: null },
     },
     machines: {
@@ -346,38 +352,67 @@ function tickClock() {
 }
 setInterval(tickClock, 1000); tickClock();
 
-// screen-space holos
+// Edge-docked holos with leader lines so cards never sit on the ship.
 const _v = new THREE.Vector3();
 function layoutPanels(dt) {
-  const items = [];
+  if (!cv || !leadersSvg) return;
+  const safeT = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-t')) || 0;
+  const safeL = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-l')) || 0;
+  const safeR = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-r')) || 0;
+  const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-b')) || 0;
+  const topMin = 8 + safeT + (MOBILE ? 58 : 76);
+  const botMax = innerHeight - (MOBILE ? 128 : 86) - safeB;
+  const marginL = 10 + safeL;
+  const marginR = 10 + safeR;
+  const leftItems = [];
+  const rightItems = [];
+  const segs = [];
   for (const k in panels) {
     const P = panels[k];
     _v.copy(cv.focus[k]).project(camera);
-    const on = P.o.visible && _v.z < 1 && Math.abs(_v.x) < 1.35 && Math.abs(_v.y) < 1.35;
+    const on = P.o.visible && _v.z < 1 && Math.abs(_v.x) < 1.6 && Math.abs(_v.y) < 1.6;
     P.div.style.display = on ? 'block' : 'none';
     if (!on) continue;
-    const x = (_v.x + 1) / 2 * innerWidth, y = (1 - _v.y) / 2 * innerHeight;
-    items.push({ P, x, y, w: P.div.offsetWidth || 220, h: P.div.offsetHeight || 64 });
+    const x = (_v.x + 1) / 2 * innerWidth;
+    const y = (1 - _v.y) / 2 * innerHeight;
+    const dockLeft = (k === 'B' || k === 'D') || (k !== 'C' && k !== 'E' && x < innerWidth * 0.5);
+    (dockLeft ? leftItems : rightItems).push({ P, x, y, k });
   }
-  items.sort((a, b) => b.y - a.y);
-  const placed = [];
-  for (const it of items) {
-    let left = it.x - it.w / 2, top = it.y - it.h - 28;
-    left = Math.max(8, Math.min(innerWidth - it.w - 8, left));
-    for (let guard = 0; guard < 8; guard++) {
-      const hit = placed.find((r) => left < r.l + r.w + 6 && left + it.w + 6 > r.l && top < r.t + r.h + 6 && top + it.h + 6 > r.t);
-      if (!hit) break;
-      top = hit.t - it.h - 8;
+  function placeSide(items, leftSide) {
+    items.sort((a, b) => a.y - b.y);
+    const placed = [];
+    for (const it of items) {
+      const w = it.P.div.offsetWidth || (MOBILE ? 150 : 176);
+      const h = it.P.div.offsetHeight || 48;
+      let top = Math.max(topMin, Math.min(botMax - h, it.y - h / 2));
+      if (placed.length) {
+        const prev = placed[placed.length - 1];
+        if (top < prev.t + prev.h + 8) top = prev.t + prev.h + 8;
+      }
+      if (top + h > botMax) top = Math.max(topMin, botMax - h);
+      const left = leftSide ? marginL : innerWidth - marginR - w;
+      placed.push({ l: left, t: top, w, h });
+      const P = it.P, a = 1 - Math.exp(-dt * 10);
+      P.o.sx = P.o.sx == null ? left : P.o.sx + (left - P.o.sx) * a;
+      P.o.sy = P.o.sy == null ? top : P.o.sy + (top - P.o.sy) * a;
+      P.div.style.left = P.o.sx.toFixed(1) + 'px';
+      P.div.style.top = P.o.sy.toFixed(1) + 'px';
+      const x0 = leftSide ? P.o.sx + w : P.o.sx;
+      const y0 = P.o.sy + h / 2;
+      const x1 = Math.max(marginL, Math.min(innerWidth - marginR, it.x));
+      const y1 = Math.max(topMin, Math.min(botMax, it.y));
+      const mid = leftSide ? x0 + 18 : x0 - 18;
+      segs.push({ color: AREA[it.k].color, x0, y0, mid, x1, y1 });
     }
-    const topMin = 8 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-t')) || 0) + (MOBILE ? 62 : 78);
-    top = Math.max(topMin, top);
-    placed.push({ l: left, t: top, w: it.w, h: it.h });
-    const P = it.P, a = 1 - Math.exp(-dt * 10);
-    P.o.sx = P.o.sx == null ? left : P.o.sx + (left - P.o.sx) * a;
-    P.o.sy = P.o.sy == null ? top : P.o.sy + (top - P.o.sy) * a;
-    P.div.style.left = P.o.sx.toFixed(1) + 'px';
-    P.div.style.top = P.o.sy.toFixed(1) + 'px';
   }
+  placeSide(leftItems, true);
+  placeSide(rightItems, false);
+  let html = '';
+  for (const s of segs) {
+    html += `<path d="M${s.x0.toFixed(1)},${s.y0.toFixed(1)} H${s.mid.toFixed(1)} L${s.x1.toFixed(1)},${s.y1.toFixed(1)}" fill="none" stroke="${s.color}" stroke-opacity="0.7" stroke-width="1.2"/>`;
+    html += `<circle cx="${s.x1.toFixed(1)}" cy="${s.y1.toFixed(1)}" r="2.4" fill="${s.color}" fill-opacity="0.9"/>`;
+  }
+  leadersSvg.innerHTML = html;
 }
 
 const GRADE = {
@@ -478,6 +513,7 @@ window.__carrier = { ready: false, frames: 0, night: NIGHT, dusk: DUSK, tod: TOD
 function frame() {
   const dt = Math.min(0.05, clock.getDelta());
   tAcc += dt; pollT -= dt;
+  if (!cv || !ops) { requestAnimationFrame(frame); return; }
   if (pollT <= 0) { pollT = DEMO ? 1.0 : 1.5; poll(); }
   ocean.update(tAcc, camera);
   if (gradePass) gradePass.uniforms.uTime.value = tAcc;
@@ -488,10 +524,10 @@ function frame() {
   const hasFocus = !!(focus && focus !== 'overview');
   for (const k in panels) {
     const d = camera.position.distanceTo(cv.focus[k]);
-    const full = !MOBILE && (focus === k || d < 140);
+    const full = !MOBILE && (focus === k || panels[k].o.pin);
     panels[k].div.classList.toggle('compact', !full);
-    panels[k].div.classList.toggle('chip', MOBILE);
-    panels[k].o.visible = !focus || focus === k;
+    panels[k].div.classList.toggle('chip', MOBILE && !full);
+    panels[k].o.visible = true;
   }
   if (composer) composer.render();
   else renderer.render(scene, camera);
@@ -505,7 +541,26 @@ function frame() {
   }
   requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+async function boot() {
+  say('LOADING MODELS…');
+  let models = {};
+  try {
+    models = await loadModels(LOW);
+    const n = Object.keys(models).length;
+    say(n ? ('MODELS READY · ' + n + ' MESHES') : 'PROCEDURAL FALLBACK');
+  } catch (e) {
+    console.warn('model load failed, using procedural fallback', e);
+    say('PROCEDURAL FALLBACK');
+  }
+  say('BUILDING THE SHIP…');
+  cv = buildCarrier(scene, { night: NIGHT, dusk: DUSK, low: LOW, models });
+  say('STATIONING AIR WING…');
+  ops = createOps(scene, cv, { night: NIGHT, dusk: DUSK, low: LOW, models });
+  initPanels();
+  requestAnimationFrame(frame);
+}
+boot();
+
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
