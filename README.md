@@ -8,6 +8,6 @@ Optional query flags:
 
 - `?night=1` — night lighting
 - `?dusk=1` — dusk lighting
-- `?q=low` — lighter quality
+- `?q=low` — lighter quality (intended for phones)
 
 Three.js r160 is vendored here (build + the examples modules this page imports) under its MIT license.

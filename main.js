@@ -4,6 +4,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { buildOcean } from './ocean.js';
 import { buildCarrier, updateCarrier } from './ship.js';
 import { createOps } from './craft.js';
@@ -53,16 +55,42 @@ const ops = createOps(scene, cv, { night: NIGHT, dusk: DUSK, low: LOW });
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-controls.maxPolarAngle = 1.42;
-controls.minDistance = 22;
+controls.maxPolarAngle = 1.62;
+controls.minPolarAngle = 0.04;
+controls.minDistance = 8;
 controls.maxDistance = 900;
 controls.target.set(4, 15, 12);
 controls.dampingFactor = 0.08;
 controls.enablePan = true;
 controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
-let cinematic = true, userHold = 0, focus = null, camAng = 0.55;
+const SHOTS = {
+  island: { pos: [42, 38, -52], tgt: [20.5, 28, -18] },
+  deck: { pos: [10, 32, -48], tgt: [0, 18.6, 10] },
+  bow: { pos: [22, 12, 232], tgt: [0, 9, 155] },
+  stern: { pos: [28, 14, -236], tgt: [0, 10, -150] },
+  low: { pos: [90, 5.5, -30], tgt: [0, 10, 10] },
+  top: { pos: [8, 310, 20], tgt: [0, 0, 10] },
+  underside: { pos: [-40, 8.5, 40], tgt: [-28, 16, 20] },
+};
+const SHOT = Q.get('shot');
+if (SHOT && SHOTS[SHOT]) {
+  camera.position.set(...SHOTS[SHOT].pos);
+  controls.target.set(...SHOTS[SHOT].tgt);
+}
+
+const TOUR = [
+  { dur: 9, pos: [102, 42, -118], tgt: [4, 15, 12] },
+  { dur: 8, pos: [28, 11, 228], tgt: [0, 10, 155] },
+  { dur: 8, pos: [48, 36, -55], tgt: [20, 26, -18] },
+  { dur: 8, pos: [8, 26, -20], tgt: [-6, 18.5, -40] },
+  { dur: 7, pos: [36, 14, -220], tgt: [0, 11, -150] },
+  { dur: 8, pos: [110, 8, 20], tgt: [0, 10, 20] },
+];
+
+let cinematic = true, userHold = 0, focus = null, camAng = 0.55, tourT = 0;
 controls.addEventListener('start', () => { userHold = 24; });
+if (SHOT) cinematic = false;
 
 function flyTo(key) {
   focus = key === 'overview' ? null : key;
@@ -239,24 +267,19 @@ let lastFlags = { hangarOpen: false, radarOn: true, elevatorY: null, jbdUp: [fal
 let lastState = { sources: {}, machines: {}, departures: [], events: [], upstream: 'ok' };
 
 async function poll() {
-  // Public / github.io builds stay in demo and never touch a private network.
-  if (PUBLIC || DEMO || /\.github\.io$/i.test(location.hostname)) {
-    applyState(demoState());
-    return;
-  }
+  if (DEMO) { applyState(demoState()); return; }
   const t0 = performance.now();
   try {
     const r = await fetch('/api/state', { cache: 'no-store' });
-    if (!r.ok) throw new Error('state ' + r.status);
     const st = await r.json();
     linkMs = Math.round(performance.now() - t0);
     lastState = st;
     applyState(st);
   } catch (e) {
-    // Unreachable API → demo, not a live private endpoint.
     linkMs = null;
-    applyState(demoState());
-    document.getElementById('f-link').textContent = 'DEMO';
+    lastState = { upstream: 'down', sources: {}, machines: {}, departures: [], events: [] };
+    applyState(lastState);
+    document.getElementById('f-link').textContent = 'LOST';
   }
 }
 
@@ -357,19 +380,60 @@ function layoutPanels(dt) {
   }
 }
 
+const GRADE = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uTime: { value: 0 },
+    uGrain: { value: LOW ? 0 : 0.045 },
+    uVignette: { value: 0.42 },
+    uLift: { value: NIGHT ? 0.03 : DUSK ? 0.02 : 0.0 },
+    uSat: { value: NIGHT ? 0.92 : DUSK ? 1.08 : 1.04 },
+    uWarm: { value: DUSK ? 0.08 : NIGHT ? -0.03 : 0.015 },
+  },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime,uGrain,uVignette,uLift,uSat,uWarm;
+    varying vec2 vUv;
+    float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+    void main(){
+      vec4 c = texture2D(tDiffuse, vUv);
+      vec3 col = c.rgb + uLift;
+      float luma = dot(col, vec3(0.299,0.587,0.114));
+      col = mix(vec3(luma), col, uSat);
+      col.r += uWarm; col.b -= uWarm * 0.6;
+      float g = (hash(vUv * vec2(1920.0,1080.0) + uTime * 60.0) - 0.5) * uGrain;
+      col += g;
+      float v = dot(vUv - 0.5, vUv - 0.5);
+      col *= 1.0 - v * uVignette * 1.6;
+      gl_FragColor = vec4(col, c.a);
+    }
+  `,
+};
+
 let composer = null;
+let gradePass = null;
 if (!LOW) {
   composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
+  try {
+    const ssao = new SSAOPass(scene, camera, innerWidth, innerHeight);
+    ssao.kernelRadius = 12;
+    ssao.minDistance = 0.001;
+    ssao.maxDistance = 0.08;
+    composer.addPass(ssao);
+  } catch (e) { console.warn('SSAO skipped', e); }
   const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight),
-    NIGHT ? 0.38 : DUSK ? 0.22 : 0.10,
-    NIGHT ? 0.55 : DUSK ? 0.4 : 0.28,
-    NIGHT ? 0.45 : DUSK ? 0.7 : 0.88);
+    NIGHT ? 0.42 : DUSK ? 0.24 : 0.12,
+    NIGHT ? 0.55 : DUSK ? 0.4 : 0.3,
+    NIGHT ? 0.42 : DUSK ? 0.68 : 0.86);
   composer.addPass(bloom);
+  gradePass = new ShaderPass(GRADE);
+  composer.addPass(gradePass);
   composer.addPass(new OutputPass());
 }
 
 function updateCamera(t, dt) {
+  if (SHOT && SHOTS[SHOT]) return;
   if (userHold > 0) { userHold -= dt; return; }
   if (!cinematic && !focus) return;
   if (focus && cv.focus[focus]) {
@@ -381,10 +445,30 @@ function updateCamera(t, dt) {
     controls.target.lerp(wantT, 1 - Math.exp(-dt * 1.7));
     return;
   }
-  const base = new THREE.Vector3(102, 42, -118);
-  const want = base.clone().add(new THREE.Vector3(Math.sin(t * 0.11) * 12, Math.sin(t * 0.09) * 4, Math.cos(t * 0.11) * 9));
-  camera.position.lerp(want, 1 - Math.exp(-dt * 0.7));
-  controls.target.lerp(new THREE.Vector3(4, 15, 12), 1 - Math.exp(-dt * 0.9));
+  // cinematic auto-tour
+  tourT += dt;
+  let acc = 0, idx = 0;
+  const total = TOUR.reduce((s, k) => s + k.dur, 0);
+  const u = tourT % total;
+  for (let i = 0; i < TOUR.length; i++) {
+    if (u < acc + TOUR[i].dur) { idx = i; break; }
+    acc += TOUR[i].dur;
+  }
+  const a = TOUR[idx], b = TOUR[(idx + 1) % TOUR.length];
+  const k = (u - acc) / a.dur;
+  const ease = k * k * (3 - 2 * k);
+  const want = new THREE.Vector3(
+    a.pos[0] + (b.pos[0] - a.pos[0]) * ease,
+    a.pos[1] + (b.pos[1] - a.pos[1]) * ease,
+    a.pos[2] + (b.pos[2] - a.pos[2]) * ease,
+  );
+  const tgt = new THREE.Vector3(
+    a.tgt[0] + (b.tgt[0] - a.tgt[0]) * ease,
+    a.tgt[1] + (b.tgt[1] - a.tgt[1]) * ease,
+    a.tgt[2] + (b.tgt[2] - a.tgt[2]) * ease,
+  );
+  camera.position.lerp(want, 1 - Math.exp(-dt * 0.85));
+  controls.target.lerp(tgt, 1 - Math.exp(-dt * 0.95));
 }
 
 const clock = new THREE.Clock();
@@ -395,7 +479,8 @@ function frame() {
   const dt = Math.min(0.05, clock.getDelta());
   tAcc += dt; pollT -= dt;
   if (pollT <= 0) { pollT = DEMO ? 1.0 : 1.5; poll(); }
-  ocean.update(tAcc);
+  ocean.update(tAcc, camera);
+  if (gradePass) gradePass.uniforms.uTime.value = tAcc;
   updateCarrier(cv, dt, tAcc, lastFlags);
   ops.update(dt, tAcc);
   updateCamera(tAcc, dt);
