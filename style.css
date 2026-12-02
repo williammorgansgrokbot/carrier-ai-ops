@@ -64,7 +64,7 @@ html,body{margin:0;height:100%;height:100dvh;overflow:hidden;background:#061018;
 #tick-inner{position:absolute;white-space:nowrap;top:6px;font-size:11px;letter-spacing:.14em;color:#cfe;
   animation:tick 60s linear infinite;padding-left:100%}
 @keyframes tick{to{transform:translateX(-100%)}}
-#demo-badge{position:fixed;top:calc(72px + var(--safe-t));left:50%;transform:translateX(-50%);display:none;
+#demo-badge{white-space:nowrap;position:fixed;top:calc(72px + var(--safe-t));left:50%;transform:translateX(-50%);display:none;
   font-size:11px;letter-spacing:.3em;color:#111;background:var(--a);padding:5px 12px;border-radius:3px;z-index:7;
   box-shadow:0 0 18px rgba(255,176,32,.7);pointer-events:none}
 #boot{position:fixed;inset:0;background:#061018;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:20;transition:opacity 1.2s}
@@ -137,4 +137,13 @@ body.night #top{background:linear-gradient(180deg,rgba(2,6,14,.9),rgba(2,6,14,0)
   #nav{gap:4px}
   #nav button,#nav a{padding:8px 7px;font-size:8px;letter-spacing:.08em}
   .holo.chip{max-width:44vw}
+}
+
+/* v5: mobile chip grid */
+@media (max-width:900px){
+  .holo.chip{max-width:none!important;box-sizing:border-box}
+  .holo.chip .st{display:none}
+  .holo.chip .k{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;max-width:100%}
+  .holo.chip .mini{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #demo-badge{font-size:8px;padding:3px 8px;letter-spacing:.12em}
 }

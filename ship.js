@@ -424,6 +424,8 @@ function box(m, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0) {
   return mesh(new THREE.BoxGeometry(sx, sy, sz), m, x, y, z, rx, ry, rz);
 }
 
+const UP_Y = new THREE.Vector3(0, 1, 0);
+
 const ELEV = [
   { id: 0, x: 28.5, z: 78, w: 15, l: 17, side: 1 },
   { id: 1, x: -28.5, z: 8, w: 15, l: 17, side: -1 },
@@ -439,11 +441,11 @@ function buildDeckShape() {
     [-35.0, -110],
     [-35.5, -60],
     [-34.5, -20],
-    // port elevator notch (outboard is -x)
-    [-33.0, 8 - 8.7],
-    [-36.6, 8 - 8.7],
-    [-36.6, 8 + 8.7],
-    [-33.0, 8 + 8.7],
+    // port elevator notch: true cut-out, the platform rides outside the slab
+    [-34.55, 8 - 8.35],
+    [-21.1, 8 - 8.35],
+    [-21.1, 8 + 8.35],
+    [-34.55, 8 + 8.35],
     [-34.5, 30],
     [-35.0, 55],
     [-30.0, 95],
@@ -457,20 +459,20 @@ function buildDeckShape() {
     [26.5, 112],
     [27.5, 94],
     // starboard fwd elevator notch
-    [27.2, 78 + 8.7],
-    [36.4, 78 + 8.7],
-    [36.4, 78 - 8.7],
-    [27.2, 78 - 8.7],
+    [27.45, 78 + 8.35],
+    [21.1, 78 + 8.35],
+    [21.1, 78 - 8.35],
+    [27.6, 78 - 8.35],
     [28.0, 50],
     [31.0, 18],
     [33.0, -20],
     [33.0, -50],
     [32.0, -70],
     // starboard aft elevator
-    [27.2, -88 + 8.7],
-    [36.4, -88 + 8.7],
-    [36.4, -88 - 8.7],
-    [27.2, -88 - 8.7],
+    [31.6, -88 + 8.35],
+    [21.1, -88 + 8.35],
+    [21.1, -88 - 8.35],
+    [31.4, -88 - 8.35],
     [31.0, -110],
     [30.0, -140],
     [25.5, -164],
@@ -480,6 +482,22 @@ function buildDeckShape() {
   for (let i = 1; i < pts.length; i++) s.lineTo(pts[i][0], pts[i][1]);
   s.closePath();
   return s;
+}
+
+const DECK_PTS_PORT = [[-164, -28.0], [-148, -33.0], [-110, -35.0], [-60, -35.5], [-20, -34.5], [30, -34.5], [55, -35.0], [95, -30.0], [128, -24.0], [154, -16.5], [167, -8]];
+const DECK_PTS_STBD = [[-164, 25.5], [-140, 30.0], [-110, 31.0], [-70, 32.0], [-50, 33.0], [-20, 33.0], [18, 31.0], [50, 28.0], [94, 27.5], [112, 26.5], [138, 23.5], [156, 17.5], [168, 9.5]];
+function deckEdge(side, z) {
+  const k = side < 0 ? DECK_PTS_PORT : DECK_PTS_STBD;
+  if (z <= k[0][0]) return k[0][1];
+  for (let i = 0; i < k.length - 1; i++) {
+    if (z <= k[i + 1][0]) return k[i][1] + (k[i + 1][1] - k[i][1]) * (z - k[i][0]) / (k[i + 1][0] - k[i][0]);
+  }
+  return k[k.length - 1][1];
+}
+
+function inNotch(side, z0, z1) {
+  const r = side > 0 ? [[69.0, 87.0], [-97.0, -79.0]] : [[-1.0, 17.0]];
+  return r.some(([a, b]) => z1 > a && z0 < b);
 }
 
 function addRailing(parent, matRail, matPost, from, to, y, height = 0.85, spacing = 2.2, out = 0) {
@@ -499,103 +517,315 @@ function addRailing(parent, matRail, matPost, from, to, y, height = 0.85, spacin
   parent.add(mid);
 }
 
+// ---- v5 island: tapered, chamfered superstructure with mast, yards, arrays ----
+function octRing(a, b, c, cx, cz, y) {
+  return [
+    [cx + a, cz - b + c], [cx + a, cz + b - c], [cx + a - c, cz + b], [cx - a + c, cz + b],
+    [cx - a, cz + b - c], [cx - a, cz - b + c], [cx - a + c, cz - b], [cx + a - c, cz - b],
+  ].map(([x, z]) => new THREE.Vector3(x, y, z));
+}
+
+function prismGeo(r0, r1, caps = true) {
+  const P = [], U = [];
+  const n = r0.length;
+  const c0 = new THREE.Vector3(), c1 = new THREE.Vector3();
+  r0.forEach((p) => c0.add(p)); c0.divideScalar(n);
+  r1.forEach((p) => c1.add(p)); c1.divideScalar(n);
+  const tri = (a, b, c, ua, ub, uc, wantOut) => {
+    const e1 = new THREE.Vector3().subVectors(b, a), e2 = new THREE.Vector3().subVectors(c, a);
+    const nn = new THREE.Vector3().crossVectors(e1, e2);
+    if (nn.dot(wantOut) < 0) { [b, c] = [c, b]; [ub, uc] = [uc, ub]; }
+    for (const [p, u] of [[a, ua], [b, ub], [c, uc]]) { P.push(p.x, p.y, p.z); U.push(u[0], u[1]); }
+  };
+  let per = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const b0 = r0[i], b1 = r0[j], t0 = r1[i], t1 = r1[j];
+    const len = b0.distanceTo(b1);
+    const mid = new THREE.Vector3().addVectors(b0, b1).add(t0).add(t1).multiplyScalar(0.25);
+    const cm = new THREE.Vector3().addVectors(c0, c1).multiplyScalar(0.5);
+    const out = new THREE.Vector3(mid.x - cm.x, 0, mid.z - cm.z);
+    const s = 1 / 5;
+    const ub0 = [per * s, b0.y * s], ub1 = [(per + len) * s, b1.y * s];
+    const ut0 = [per * s, t0.y * s], ut1 = [(per + len) * s, t1.y * s];
+    tri(b0, b1, t1, ub0, ub1, ut1, out);
+    tri(b0, t1, t0, ub0, ut1, ut0, out);
+    per += len;
+  }
+  if (caps) {
+    const up = new THREE.Vector3(0, 1, 0), dn = new THREE.Vector3(0, -1, 0);
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      tri(c1, r1[i], r1[j], [c1.x / 5, c1.z / 5], [r1[i].x / 5, r1[i].z / 5], [r1[j].x / 5, r1[j].z / 5], up);
+      tri(c0, r0[i], r0[j], [c0.x / 5, c0.z / 5], [r0[i].x / 5, r0[i].z / 5], [r0[j].x / 5, r0[j].z / 5], dn);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+  g.computeVertexNormals();
+  return g;
+}
+
+// Tapered chamfered block. Returns mesh + rings.
+function taper(m, o) {
+  const cx = o.cx || 0, cz = o.cz || 0;
+  const r0 = octRing(o.a0, o.b0, o.c0, cx, cz, o.y);
+  const r1 = octRing(o.a1, o.b1, o.c1, cx + (o.dx || 0), cz + (o.dz || 0), o.y + o.h);
+  const me = new THREE.Mesh(prismGeo(r0, r1), m);
+  me.castShadow = me.receiveShadow = true;
+  return { mesh: me, r0, r1 };
+}
+
+// place a thin box on face i of a tapered block at fraction u along the edge and hf of height
+function onFace(blk, i, u, hf, w, hgt, m, depth = 0.08, push = 0.03) {
+  const n = blk.r0.length, j = (i + 1) % n;
+  const b = new THREE.Vector3().lerpVectors(blk.r0[i], blk.r0[j], u);
+  const t = new THREE.Vector3().lerpVectors(blk.r1[i], blk.r1[j], u);
+  const p = new THREE.Vector3().lerpVectors(b, t, hf);
+  const edge = new THREE.Vector3().subVectors(blk.r0[j], blk.r0[i]).normalize();
+  const upv = new THREE.Vector3().subVectors(t, b).normalize();
+  const nrm = new THREE.Vector3().crossVectors(upv, edge).normalize();
+  // ensure outward
+  const cen = new THREE.Vector3(); blk.r0.forEach((q) => cen.add(q)); cen.divideScalar(n);
+  if (nrm.dot(new THREE.Vector3(p.x - cen.x, 0, p.z - cen.z)) < 0) nrm.negate();
+  const xAxis = new THREE.Vector3().crossVectors(upv, nrm).normalize();
+  const basis = new THREE.Matrix4().makeBasis(xAxis, upv, nrm);
+  const me = new THREE.Mesh(new THREE.BoxGeometry(w, hgt, depth), m);
+  me.quaternion.setFromRotationMatrix(basis);
+  me.position.copy(p).addScaledVector(nrm, push);
+  me.castShadow = false; me.receiveShadow = true;
+  return me;
+}
+
+function edgeLen(r, i) { return r[i].distanceTo(r[(i + 1) % r.length]); }
+
+// railing (posts + 2 rails) around a ring, optionally skipping edges
+function ringRail(parent, ring, m, skip = [], h = 1.0, low = false) {
+  const n = ring.length;
+  const posts = [];
+  for (let i = 0; i < n; i++) {
+    if (skip.includes(i)) continue;
+    const a = ring[i], b = ring[(i + 1) % n];
+    const len = a.distanceTo(b);
+    const ang = Math.atan2(b.x - a.x, b.z - a.z);
+    for (const hh of low ? [h] : [h, h * 0.5]) {
+      const r = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, len), m);
+      r.position.set((a.x + b.x) / 2, a.y + hh, (a.z + b.z) / 2);
+      r.rotation.y = ang;
+      parent.add(r);
+    }
+    const k = Math.max(1, Math.round(len / 1.4));
+    for (let s = 0; s < k; s++) posts.push(new THREE.Vector3().lerpVectors(a, b, s / k));
+  }
+  if (!posts.length) return;
+  const pg = new THREE.BoxGeometry(0.05, h, 0.05);
+  const im = new THREE.InstancedMesh(pg, m, posts.length);
+  const d = new THREE.Object3D();
+  posts.forEach((p, i) => { d.position.set(p.x, p.y + h / 2, p.z); d.updateMatrix(); im.setMatrixAt(i, d.matrix); });
+  im.castShadow = false;
+  parent.add(im);
+}
+
+function strut(parent, m, a, b, r = 0.08, seg = 5) {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = dir.length();
+  const me = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, seg), m);
+  me.position.copy(a).addScaledVector(dir, 0.5);
+  me.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  me.castShadow = true;
+  parent.add(me);
+  return me;
+}
+
 function buildIsland(night, low, mats, models) {
   const { isle, dark, steel, accent, winMat, radarLit } = mats;
   const island = new THREE.Group();
   island.position.set(20.5, DECK_Y, -18);
-  // TRELLIS island was too shardy for close-ups; keep procedural island + AI radar.
+  const rail = mat(0x9aa0a6, { roughness: 0.35, metalness: 0.5 });
+  const ledgeMat = mat(0x5d646b, { roughness: 0.6, metalness: 0.25 });
+  const arrayMat = mat(0x30353b, { roughness: 0.42, metalness: 0.4, env: 1.2 });
+  const frameMat = mat(0x80878e, { roughness: 0.4, metalness: 0.4 });
+  const doorMat = mat(0x3c4147, { roughness: 0.5, metalness: 0.3 });
+  const dome = mat(0xe4e6e2, { roughness: 0.38, metalness: 0.05, env: 0.9 });
+  const add = (b) => { island.add(b.mesh); return b; };
+  const ledge = (a, b, c, cz, y, skip = []) => {
+    const L = add(taper(ledgeMat, { a0: a, b0: b, c0: c, a1: a, b1: b, c1: c, cz, y: y - 0.22, h: 0.22 }));
+    ringRail(island, L.r1, rail, skip, 1.0, low);
+    return L;
+  };
 
-  // 010 / deckhouse base with slight setbacks
-  island.add(box(isle, 0, 2.1, 0, 15.4, 4.2, 30.5));
-  island.add(box(isle, -0.4, 5.4, -1.2, 13.6, 2.6, 24.0));
-  // 02-03
-  island.add(box(isle, -0.2, 8.4, -2.0, 12.0, 3.6, 18.5));
-  // bridge deck
-  island.add(box(isle, -0.2, 11.8, 1.6, 13.2, 3.2, 10.2));
-  // bridge wings
-  island.add(box(isle, -8.6, 11.7, 1.8, 5.2, 1.7, 4.4));
-  island.add(box(isle, 8.6, 11.7, 1.8, 5.2, 1.7, 4.4));
-  // pri-fly (cantilevered aft, looks at landing area)
-  const pri = box(isle, -2.6, 14.6, -6.4, 8.4, 2.4, 7.2);
-  island.add(pri);
-  // stack
-  island.add(box(dark, 0.8, 16.6, -5.8, 5.6, 9.2, 7.2));
-  island.add(box(dark, 0.8, 21.4, -5.8, 6.2, 0.5, 8.0));
-  // exhaust openings
+  // level 0 deckhouse
+  const L0 = add(taper(isle, { a0: 7.5, b0: 15.0, c0: 3.2, a1: 7.0, b1: 14.2, c1: 3.0, y: 0, h: 4.6 }));
+  ledge(7.85, 14.9, 3.4, 0, 4.6);
+  // level 1
+  const L1 = add(taper(isle, { a0: 6.7, b0: 13.2, c0: 2.8, a1: 6.2, b1: 12.2, c1: 2.5, cz: -0.6, y: 4.6, h: 3.8 }));
+  ledge(7.0, 13.1, 3.0, -0.6, 8.4);
+  // level 2
+  const L2 = add(taper(isle, { a0: 5.9, b0: 11.0, c0: 2.4, a1: 5.3, b1: 10.0, c1: 2.1, cz: -1.0, y: 8.4, h: 3.4 }));
+  // core under the bridge / pri-fly so nothing floats
+  add(taper(isle, { a0: 4.2, b0: 6.4, c0: 1.4, a1: 4.0, b1: 6.2, c1: 1.3, cz: -1.2, y: 11.8, h: 2.7 }));
+
+  // navigation bridge (fore), glass band flares outward
+  const bz = 2.8;
+  add(taper(isle, { a0: 6.2, b0: 4.6, c0: 1.7, a1: 6.3, b1: 4.7, c1: 1.75, cz: bz, y: 11.8, h: 0.6 }));
+  const glass = add(taper(winMat, { a0: 6.3, b0: 4.7, c0: 1.75, a1: 6.8, b1: 5.1, c1: 1.9, cz: bz, y: 12.4, h: 1.5 }));
+  const roofB = add(taper(isle, { a0: 6.9, b0: 5.2, c0: 1.95, a1: 6.5, b1: 4.85, c1: 1.8, cz: bz, y: 13.9, h: 0.6 }));
+  // pri-fly (aft, cantilevered to port toward the landing area)
+  const px = -2.2, pz = -6.4;
+  add(taper(isle, { a0: 4.0, b0: 3.4, c0: 1.3, a1: 4.1, b1: 3.5, c1: 1.35, cx: px, cz: pz, y: 11.8, h: 0.8 }));
+  const glassP = add(taper(winMat, { a0: 4.1, b0: 3.5, c0: 1.35, a1: 4.6, b1: 3.9, c1: 1.5, cx: px, cz: pz, y: 12.6, h: 1.6 }));
+  add(taper(isle, { a0: 4.7, b0: 4.0, c0: 1.55, a1: 4.35, b1: 3.7, c1: 1.4, cx: px, cz: pz, y: 14.2, h: 0.5 }));
+  // mullions on both glass bands
+  if (!low) {
+    const mull = [];
+    for (const g of [glass, glassP]) {
+      for (let i = 0; i < 8; i++) {
+        const L = edgeLen(g.r0, i);
+        const k = Math.max(1, Math.round(L / 1.25));
+        for (let s = 0; s <= k; s++) mull.push([g, i, s / k]);
+      }
+    }
+    mull.forEach(([g, i, u]) => island.add(onFace(g, i, u, 0.5, 0.07, 1.62, dark, 0.07, 0.03)));
+  }
+  // bridge wings with railings
+  for (const s of [-1, 1]) {
+    const w = box(ledgeMat, s * 8.1, 12.3, bz + 1.6, 2.6, 0.22, 2.8);
+    island.add(w);
+    const r = octRing(1.3, 1.4, 0.3, s * 8.1, bz + 1.6, 12.41);
+    ringRail(island, r, rail, [s > 0 ? 4 : 0], 1.0, low);
+    island.add(box(steel, s * 8.1, 11.4, bz + 1.6, 0.18, 1.8, 0.18, 0, 0, s * 0.5));
+  }
+  // flat ledge on bridge roof
+  ringRail(island, roofB.r1.map((p) => p.clone()), rail, [], 0.8, true);
+
+  // mast house with four planar array faces
+  const L4 = add(taper(isle, { a0: 4.6, b0: 4.6, c0: 1.4, a1: 3.4, b1: 3.4, c1: 1.0, cz: -0.5, y: 14.5, h: 4.6 }));
+  for (const i of [0, 2, 4, 6]) {
+    island.add(onFace(L4, i, 0.5, 0.5, 2.85, 3.05, frameMat, 0.12, 0.04));
+    island.add(onFace(L4, i, 0.5, 0.5, 2.55, 2.75, arrayMat, 0.1, 0.1));
+  }
+  // stack (aft, starboard)
+  const stack = add(taper(isle, { a0: 1.7, b0: 2.4, c0: 0.7, a1: 1.35, b1: 1.95, c1: 0.5, cx: 4.3, cz: -9.6, y: 8.4, h: 8.4, dz: -0.5 }));
+  const cap = add(taper(dark, { a0: 1.4, b0: 2.0, c0: 0.52, a1: 1.3, b1: 1.85, c1: 0.48, cx: 4.3, cz: -10.1, y: 16.8, h: 0.9 }));
   const heat = mat(0x1a1010, { roughness: 0.7, metalness: 0.1, emissive: 0x331100, ei: night ? 0.35 : 0.12 });
-  island.add(mesh(new THREE.CylinderGeometry(0.7, 0.85, 0.4, 10), heat, -0.4, 21.75, -4.6));
-  island.add(mesh(new THREE.CylinderGeometry(0.7, 0.85, 0.4, 10), heat, 2.0, 21.75, -6.6));
+  island.add(mesh(new THREE.CylinderGeometry(0.55, 0.65, 0.5, 10), heat, 3.9, 17.75, -10.7));
+  island.add(mesh(new THREE.CylinderGeometry(0.5, 0.6, 0.5, 10), heat, 4.7, 17.75, -9.5));
+  ringRail(island, stack.r1, steel, [], 0.35, true);
 
-  // window bands
-  const addWins = (n, x, y, z0, dz, sx, sy, sz, axis = 'z') => {
-    for (let i = 0; i < n; i++) {
-      const w = box(winMat, axis === 'z' ? x : x, y, axis === 'z' ? z0 + i * dz : z0, sx, sy, sz);
-      island.add(w);
+  // windows: rows on sloped faces
+  const winRow = (blk, i, hf, w, h, gap) => {
+    const L = edgeLen(blk.r0, i);
+    const k = Math.floor((L - 1.2) / gap);
+    for (let s = 0; s < k; s++) {
+      const u = (0.6 + gap * (s + 0.5)) / L + (L - 1.2 - k * gap) / (2 * L);
+      island.add(onFace(blk, i, u, hf, w, h, winMat, 0.06, 0.04));
     }
   };
-  // bridge front (port-facing) and sides
-  for (let i = 0; i < 8; i++) {
-    island.add(box(winMat, -6.7, 11.85, -2.2 + i * 1.15, 0.12, 1.25, 1.0));
-    island.add(box(winMat, 6.55, 11.85, -2.2 + i * 1.15, 0.12, 1.25, 1.0));
+  winRow(L0, 0, 0.66, 0.9, 0.75, 2.2); winRow(L0, 4, 0.66, 0.9, 0.75, 2.2);
+  winRow(L1, 0, 0.58, 0.9, 0.75, 2.0); winRow(L1, 4, 0.58, 0.9, 0.75, 2.0);
+  winRow(L2, 0, 0.55, 0.85, 0.7, 1.8); winRow(L2, 4, 0.55, 0.85, 0.7, 1.8);
+  winRow(L1, 2, 0.58, 0.9, 0.75, 2.0); winRow(L2, 2, 0.55, 0.85, 0.7, 1.8);
+  winRow(L0, 2, 0.66, 0.9, 0.75, 2.2); winRow(L0, 6, 0.66, 0.9, 0.75, 2.2);
+  // doors at deck level + hull numbers-free signage panels
+  for (const [i, u] of [[4, 0.3], [4, 0.72], [2, 0.5], [6, 0.4], [0, 0.5]]) {
+    island.add(onFace(L0, i, u, 0.24, 1.05, 2.0, doorMat, 0.1, 0.05));
   }
-  for (let i = 0; i < 6; i++) {
-    island.add(box(winMat, -9.8 + i * 1.15, 11.75, 4.05, 1.0, 1.05, 0.12));
-    island.add(box(winMat, 9.8 - i * 1.15, 11.75, 4.05, 1.0, 1.05, 0.12));
-  }
-  // lower rows
-  for (let row = 0; row < 3; row++) {
-    for (let i = 0; i < 7; i++) {
-      island.add(box(winMat, -6.9, 3.4 + row * 2.15, -10 + i * 2.6, 0.1, 0.95, 1.15));
-      island.add(box(winMat, 6.7, 3.4 + row * 2.15, -10 + i * 2.6, 0.1, 0.95, 1.15));
-    }
-  }
-  // pri-fly glass
-  for (let i = 0; i < 5; i++) {
-    island.add(box(winMat, -6.0 + i * 1.5, 14.65, -10.05, 1.3, 1.35, 0.1));
-  }
-  island.add(box(winMat, -6.85, 14.65, -6.4, 0.1, 1.35, 6.4));
-
-  // mast + yardarms + antenna farm
-  island.add(mesh(new THREE.CylinderGeometry(0.22, 0.38, 18, 8), steel, 0, 23.2, -1.0));
-  island.add(box(steel, 0, 28.2, -1.0, 11.5, 0.12, 0.12));
-  island.add(box(steel, 0, 30.4, -1.0, 8.0, 0.1, 0.1));
-  island.add(box(steel, 0, 26.2, -1.0, 0.1, 0.1, 5.5));
+  // vents, boxes and lockers on ledges
   if (!low) {
-    for (let i = 0; i < 7; i++) {
-      const ax = -4.5 + i * 1.5;
-      island.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.2 + (i % 3) * 0.7, 5), steel, ax, 29.6, -1.0));
+    for (const [x, y, z, sx, sy, sz] of [
+      [6.4, 5.0, 6, 0.9, 0.7, 1.4], [6.4, 5.0, -8, 0.9, 0.7, 1.8], [-6.1, 5.0, -10, 0.9, 0.8, 1.2],
+      [-6.0, 8.8, 4, 0.7, 0.6, 1.0], [5.6, 8.8, -6, 0.8, 0.6, 1.6], [0, 12.1, -10.6, 2.2, 0.6, 0.8],
+    ]) island.add(box(accent, x, y, z, sx, sy, sz));
+    // vertical ladders between ledges (port side)
+    for (const [x, y0, y1, z] of [[-7.6, 0.2, 4.4, 11.0], [-6.8, 4.8, 8.2, -9.0], [6.9, 0.2, 4.4, -11.5]]) {
+      island.add(box(steel, x, (y0 + y1) / 2, z - 0.25, 0.06, y1 - y0, 0.06));
+      island.add(box(steel, x, (y0 + y1) / 2, z + 0.25, 0.06, y1 - y0, 0.06));
+      for (let y = y0 + 0.3; y < y1; y += 0.35) island.add(box(steel, x, y, z, 0.05, 0.04, 0.5));
     }
-    for (let i = 0; i < 4; i++) {
-      const d = mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.12, 10), accent, -3 + i * 2, 28.4, -1.0, Math.PI / 2, 0, 0);
-      island.add(d);
+    // life rings
+    const ringMat = mat(0xd8562a, { roughness: 0.5 });
+    for (const [x, y, z] of [[-7.9, 5.4, 6], [7.9, 5.4, -4], [-7.2, 9.2, -2]]) {
+      island.add(mesh(new THREE.TorusGeometry(0.32, 0.07, 6, 12), ringMat, x, y, z, 0, Math.PI / 2, 0));
     }
   }
-  // flag / light mast
-  island.add(mesh(new THREE.CylinderGeometry(0.07, 0.1, 6.5, 6), steel, 0.0, 26.5, 3.6));
-  const lamp = mat(0xfff2c8, { roughness: 0.3, metalness: 0.2, emissive: 0xffe8a0, ei: night ? 1.6 : 0.1 });
-  island.add(mesh(new THREE.SphereGeometry(0.16, 8, 8), lamp, 0.0, 29.7, 3.6));
+  // radomes on bridge and pri-fly roofs
+  for (const [x, y, z, r] of [[-4.9, 14.5, bz + 3.4, 0.75], [4.9, 14.5, bz + 3.4, 0.75], [-5.3, 14.7, pz - 2.4, 0.6]]) {
+    island.add(mesh(new THREE.CylinderGeometry(0.22, 0.3, 0.6, 8), steel, x, y + 0.3, z));
+    island.add(mesh(new THREE.SphereGeometry(r, 16, 12), dome, x, y + 0.6 + r * 0.8, z));
+  }
 
-  // radars (AI array when available)
+  // lattice mast from the mast house roof
+  const my = 19.1, mz = -0.5;
+  const topY = 27.2;
+  const legsB = [[2.2, 2.2], [-2.2, 2.2], [-2.2, -2.2], [2.2, -2.2]];
+  const legsT = legsB.map(([x, z]) => [x * 0.28, z * 0.28]);
+  const legPt = (k, f) => new THREE.Vector3(
+    legsB[k][0] + (legsT[k][0] - legsB[k][0]) * f, my + (topY - my) * f, mz + legsB[k][1] + (legsT[k][1] - legsB[k][1]) * f);
+  for (let k = 0; k < 4; k++) {
+    strut(island, steel, legPt(k, 0), legPt(k, 1), 0.13, 6);
+    const k2 = (k + 1) % 4;
+    for (const [f0, f1] of [[0, 0.5], [0.5, 1]]) {
+      strut(island, steel, legPt(k, f0), legPt(k2, f1), 0.05, 4);
+      if (!low) strut(island, steel, legPt(k2, f0), legPt(k, f1), 0.05, 4);
+    }
+    for (const f of [0.5, 1]) strut(island, steel, legPt(k, f), legPt(k2, f), 0.06, 4);
+  }
+  // platform with railing at the lattice top
+  const plat = octRing(1.7, 1.7, 0.55, 0, mz, topY);
+  island.add(new THREE.Mesh(prismGeo(octRing(1.7, 1.7, 0.55, 0, mz, topY - 0.14), plat), ledgeMat));
+  ringRail(island, plat, rail, [], 0.8, true);
+  // pole
+  strut(island, steel, new THREE.Vector3(0, topY, mz), new THREE.Vector3(0, 33.0, mz), 0.2, 8);
+  // yards
+  const yard = (y, half) => {
+    island.add(box(steel, 0, y, mz, half * 2, 0.14, 0.14));
+    strut(island, steel, new THREE.Vector3(-half * 0.7, y, mz), new THREE.Vector3(-0.2, y + 1.3, mz), 0.04, 4);
+    strut(island, steel, new THREE.Vector3(half * 0.7, y, mz), new THREE.Vector3(0.2, y + 1.3, mz), 0.04, 4);
+    for (let i = 0; i < 4; i++) {
+      for (const s of [-1, 1]) {
+        const x = s * (half * (0.3 + i * 0.22));
+        const L = 1.2 + (i % 2) * 0.8;
+        island.add(mesh(new THREE.CylinderGeometry(0.025, 0.03, L, 5), steel, x, y - L / 2, mz));
+        if (i === 3 && !low) island.add(mesh(new THREE.SphereGeometry(0.16, 8, 6), dome, x, y - L, mz));
+      }
+    }
+  };
+  yard(24.6, 5.2);
+  yard(29.6, 3.6);
+  // whips on the pole top and ledges
+  island.add(mesh(new THREE.CylinderGeometry(0.02, 0.04, 4.2, 5), steel, 0, 35.4 + 2.1, mz));
+  if (!low) {
+    for (const [x, z, h] of [[6.6, 9, 5], [-6.6, 9, 4.2], [5.8, -11, 4.6]]) {
+      island.add(mesh(new THREE.CylinderGeometry(0.02, 0.045, h, 5), steel, x, 4.6 + h / 2, z));
+    }
+  }
+  const lamp = mat(0xfff2c8, { roughness: 0.3, metalness: 0.2, emissive: 0xffe8a0, ei: night ? 1.6 : 0.1 });
+  island.add(mesh(new THREE.SphereGeometry(0.16, 8, 8), lamp, 0, 39.6, mz));
+  const redLamp = mat(0xff3020, { roughness: 0.3, emissive: 0xff2010, ei: night ? 2.0 : 0.2 });
+  island.add(mesh(new THREE.SphereGeometry(0.13, 8, 8), redLamp, -5.2, 24.7, mz));
+  island.add(mesh(new THREE.SphereGeometry(0.13, 8, 8), redLamp, 5.2, 24.7, mz));
+
+  // main rotating radar on the pole top
   const radar = new THREE.Group();
-  radar.position.set(0, 31.6, -1);
+  radar.position.set(0, 33.0, mz);
   island.add(radar);
   if (models && models.radar) {
     const r1 = models.radar.clone(true);
-    r1.scale.setScalar(0.72);
+    r1.scale.setScalar(0.62);
     radar.add(r1);
   } else {
-    const arm = mesh(new THREE.BoxGeometry(9.2, 0.16, 0.7), radarLit, 0, 0, 0);
-    radar.add(arm);
-    const dish = mesh(new THREE.CylinderGeometry(1.7, 1.7, 0.22, 18), accent, 0, 1.2, 0, Math.PI / 2, 0, 0);
-    radar.add(dish);
-    radar.add(mesh(new THREE.TorusGeometry(1.65, 0.05, 6, 18), steel, 0, 1.2, 0, Math.PI / 2, 0, 0));
+    radar.add(mesh(new THREE.BoxGeometry(7.2, 0.14, 0.6), radarLit, 0, 0.8, 0));
+    radar.add(mesh(new THREE.CylinderGeometry(0.3, 0.4, 0.8, 8), steel, 0, 0.4, 0));
   }
-
+  // secondary radar on a forward platform arm
+  island.add(box(ledgeMat, 0, topY - 0.05, mz + 2.4, 1.2, 0.12, 1.6));
   const radar2 = new THREE.Group();
-  radar2.position.set(0, 34.4, -1);
+  radar2.position.set(0, topY + 0.6, mz + 2.6);
   island.add(radar2);
-  radar2.add(mesh(new THREE.BoxGeometry(6.6, 0.12, 0.45), radarLit, 0, 0, 0));
-  radar2.add(mesh(new THREE.SphereGeometry(0.95, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), accent, 0, 0.7, 0));
+  radar2.add(mesh(new THREE.CylinderGeometry(0.12, 0.18, 0.6, 8), steel, 0, -0.3, 0));
+  radar2.add(mesh(new THREE.BoxGeometry(3.4, 0.38, 0.12), radarLit, 0, 0.2, 0));
+  radar2.add(mesh(new THREE.BoxGeometry(3.5, 0.06, 0.4), steel, 0, 0.0, -0.1));
 
   return { island, radar, radar2 };
 }
@@ -627,9 +857,9 @@ export function buildCarrier(scene, opts = {}) {
     map: deckMaps.map,
     normalMap: deckMaps.normalMap,
     roughnessMap: deckMaps.roughnessMap,
-    roughness: night ? 0.32 : 0.78,
+    roughness: night ? 0.55 : 0.9,
     metalness: night ? 0.18 : 0.06,
-    envMapIntensity: night ? 1.35 : 0.7,
+    envMapIntensity: night ? 0.85 : 0.55,
   });
   const steel = mat(0x5c636a, { roughness: 0.4, metalness: 0.42, env: 1.1 });
   const dark = mat(0x1a1c20, { roughness: 0.55, metalness: 0.25 });
@@ -743,8 +973,10 @@ export function buildCarrier(scene, opts = {}) {
     const rail = box(dark, x - 1.15, DECK_Y + 0.28, (z0 + z1) / 2, 0.22, 0.18, z1 - z0);
     const rail2 = box(dark, x + 1.15, DECK_Y + 0.28, (z0 + z1) / 2, 0.22, 0.18, z1 - z0);
     root.add(rail, rail2);
-    // shuttle
-    root.add(box(steel, x, DECK_Y + 0.32, z0 + 8, 2.4, 0.28, 3.6));
+    // shuttle (animated by the launch sequence)
+    const shuttle = box(steel, x, DECK_Y + 0.32, z0 + 6, 1.6, 0.26, 2.6);
+    root.add(shuttle);
+    root.add(box(dark, x, DECK_Y + 0.135, (z0 + z1) / 2, 0.5, 0.03, z1 - z0));
     // steam vents along the track
     if (!low) {
       for (let z = z0 + 16; z < z1 - 6; z += 14) {
@@ -758,57 +990,81 @@ export function buildCarrier(scene, opts = {}) {
     // ribs
     for (const ox of [-3.2, 0, 3.2]) jbd.add(box(dark, ox, 0.16, -3.1, 0.16, 0.28, 6.0));
     root.add(jbd);
-    cats.push({ x, z0, z1, jbd });
+    cats.push({ x, z0, z1, jbd, shuttle, shuttleRest: z0 + 6, shuttleZ: null, jbdWant: 0 });
   }
 
-  // arresting wires + sheaves
+  // arresting wires + sheaves (centered on the painted landing line; stretch into a V on a trap)
   const wires = [];
   const wireMat = mat(0xc9c4b8, { metalness: 0.75, roughness: 0.22, env: 1.3 });
   const landingAngle = THREE.MathUtils.degToRad(-9);
+  const wireGeo = new THREE.CylinderGeometry(0.06, 0.06, 1, 6);
+  const perp = new THREE.Vector3(Math.cos(landingAngle), 0, -Math.sin(landingAngle));
   for (let i = 0; i < 4; i++) {
     const z = -108 + i * 14;
-    const x = -8 + (z + 40) * Math.tan(landingAngle);
-    const m = mesh(new THREE.CylinderGeometry(0.055, 0.055, 28, 8), wireMat, x, DECK_Y + 0.22, z, 0, landingAngle, Math.PI / 2);
-    root.add(m);
-    wires.push(m);
-    // sheaves at both ends
-    for (const side of [-13.5, 13.5]) {
-      const sx = x + Math.cos(landingAngle) * side;
-      const sz = z + Math.sin(landingAngle) * side;
-      const sh = mesh(new THREE.TorusGeometry(0.38, 0.1, 6, 12), steel, sx, DECK_Y + 0.28, sz, Math.PI / 2, landingAngle, 0);
-      root.add(sh);
-      root.add(box(dark, sx, DECK_Y + 0.05, sz, 0.7, 0.5, 0.9, 0, landingAngle, 0));
+    const x = -6 + (z + 40) * Math.tan(landingAngle);
+    const c = new THREE.Vector3(x, DECK_Y + 0.24, z);
+    const A = c.clone().addScaledVector(perp, -13.6);
+    const B = c.clone().addScaledVector(perp, 13.6);
+    const segA = new THREE.Mesh(wireGeo, wireMat);
+    const segB = new THREE.Mesh(wireGeo, wireMat);
+    segA.castShadow = segB.castShadow = true;
+    root.add(segA, segB);
+    for (const P of [A, B]) {
+      root.add(mesh(new THREE.TorusGeometry(0.38, 0.1, 6, 12), steel, P.x, DECK_Y + 0.28, P.z, Math.PI / 2, 0, 0));
+      root.add(box(dark, P.x, DECK_Y + 0.05, P.z, 0.9, 0.5, 0.9, 0, landingAngle, 0));
     }
+    // deck-span support bows
+    if (!low) {
+      for (const f of [-0.33, 0.33]) {
+        const q = c.clone().addScaledVector(perp, f * 27.2);
+        root.add(mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.5, 8, 1, false, 0, Math.PI), dark, q.x, DECK_Y + 0.12, q.z, 0, landingAngle, Math.PI / 2));
+      }
+    }
+    wires.push({ z, c, A, B, segA, segB, pull: null, disp: null });
   }
 
   // elevators — platforms in the notches, closed shaft on the inboard sides
+  const elevMat = mat(0x3a3f45, { roughness: 0.82, metalness: 0.12, env: 0.6 });
   const elevators = ELEV.map((e) => {
     const g = new THREE.Group();
     g.position.set(e.x, DECK_Y, e.z);
     root.add(g);
-    const plat = box(steel, 0, 0, 0, e.w - 0.5, 0.5, e.l - 0.5);
+    const plat = box(elevMat, 0, 0, 0, e.w - 0.5, 0.5, e.l - 0.5);
+    plat.position.y = -0.13;
     g.add(plat);
     const ox = e.side * (e.w / 2 - 0.2);
     g.add(box(railMat, ox, 0.55, 0, 0.08, 0.7, e.l - 0.8));
-    // shaft walls (inboard + fwd/aft) stay with the ship, not the platform
-    const wallH = DECK_Y - HANGAR_Y;
-    const midY = (DECK_Y + HANGAR_Y) / 2;
+    // deck-edge elevator: the platform rides down the hull side. E0/E2 open into
+    // a dark side bay through a hull doorway; E1 opens into the hangar bay.
     const inx = e.x - e.side * (e.w / 2);
-    const wall = box(dark, inx, midY - 0.2, e.z, 0.4, wallH, e.l);
-    root.add(wall);
-    root.add(box(dark, e.x - e.side * 0.4, midY - 0.2, e.z - e.l / 2, e.w - 0.4, wallH, 0.4));
-    root.add(box(dark, e.x - e.side * 0.4, midY - 0.2, e.z + e.l / 2, e.w - 0.4, wallH, 0.4));
-    // well floor
-    root.add(box(dark, e.x - e.side * 0.2, HANGAR_Y - 0.15, e.z, e.w - 0.6, 0.3, e.l - 0.6));
+    const doorH = 9.4;
+    if (e.id !== 1) {
+      const bayW = 13;
+      const bay = box(mat(0x16171a, { roughness: 0.9, metalness: 0.05, side: THREE.BackSide }),
+        inx - e.side * bayW / 2, HANGAR_Y + doorH / 2 - 0.15, e.z, bayW, doorH, e.l - 1.0);
+      bay.castShadow = false;
+      root.add(bay);
+      const door = box(mat(0x0d0e10, { roughness: 0.95, metalness: 0.0 }), e.side * 19.35, HANGAR_Y + doorH / 2 - 0.15, e.z, 1.4, doorH, e.l - 1.0);
+      door.castShadow = false;
+      root.add(door);
+      root.add(box(steel, e.side * 20.1, HANGAR_Y + doorH, e.z, 0.3, 0.3, e.l - 0.6));
+      const bl = new THREE.PointLight(0xffd8a0, night ? 1.6 : 0.8, 16);
+      bl.position.set(inx - e.side * 6, HANGAR_Y + 6, e.z);
+      root.add(bl);
+    }
+    // vertical guide rails on the hull side
+    for (const dz of [-e.l / 2 + 0.3, e.l / 2 - 0.3]) {
+      root.add(box(dark, e.side * 20.4, (HANGAR_Y + DECK_Y) / 2 - 0.5, e.z + dz, 0.5, DECK_Y - HANGAR_Y, 0.5));
+    }
     return { ...e, plat: g, yDeck: DECK_Y, yHangar: HANGAR_Y, target: DECK_Y, y: DECK_Y };
   });
 
   // hangar bay — recessed port mid, interior volume inside the hull
   const hangar = new THREE.Group();
-  hangar.position.set(-18.6, 9.4, 6);
+  hangar.position.set(-18.6, HANGAR_Y + 4.91, 6);
   root.add(hangar);
   // interior room (open on outboard -x)
-  const cavity = box(mat(0x121014, { roughness: 0.9, metalness: 0.05 }), 3.2, 0, 0, 14, 10.2, 48);
+  const cavity = box(mat(0x17161a, { roughness: 0.9, metalness: 0.05, side: THREE.BackSide }), 3.2, 0, 0, 14, 10.2, 48);
   cavity.castShadow = false;
   hangar.add(cavity);
   hangar.add(box(mat(0x2a2c30, { roughness: 0.7 }), 3.2, -5.05, 0, 14, 0.28, 48));
@@ -837,6 +1093,9 @@ export function buildCarrier(scene, opts = {}) {
   const doorA = box(doorMat, -6.85, 0, -12.0, 0.42, 9.6, 23.6);
   const doorB = box(doorMat, -6.85, 0, 12.0, 0.42, 9.6, 23.6);
   hangar.add(doorA, doorB);
+  const hdoor = box(mat(0x0d0e10, { roughness: 0.95, metalness: 0.0 }), -0.8, 0, 0, 1.4, 9.8, 47.6);
+  hdoor.castShadow = false;
+  hangar.add(hdoor);
   const parkRoot = new THREE.Group();
   parkRoot.position.set(2.2, -4.85, 0);
   hangar.add(parkRoot);
@@ -853,18 +1112,10 @@ export function buildCarrier(scene, opts = {}) {
   island.add(navW);
   if (night && !low) {
     for (const [x, z, tx, tz] of [[-7, 10, -20, 30], [7, 10, 10, 40], [0, -12, -10, -50]]) {
-      const fl = new THREE.SpotLight(0xffe8c0, 4.2, 90, 0.55, 0.45, 1.05);
+      const fl = new THREE.SpotLight(0xffe8c0, 1.7, 80, 0.5, 0.6, 1.2);
       fl.position.set(x, 19, z);
       fl.target.position.set(tx, 0, tz);
       island.add(fl, fl.target);
-      // visible cone (very soft)
-      const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(16, 42, 16, 1, true),
-        new THREE.MeshBasicMaterial({ color: 0xffe0b0, transparent: true, opacity: 0.045, depthWrite: false, side: THREE.DoubleSide }),
-      );
-      cone.position.set(x, 0, z + 18);
-      cone.rotation.x = Math.PI;
-      island.add(cone);
     }
   }
 
@@ -894,48 +1145,80 @@ export function buildCarrier(scene, opts = {}) {
     }
   };
   for (let z = -150; z <= 164; z += 7) {
-    const edge = 32.6 - Math.max(0, (Math.abs(z) - 140) * 0.15);
-    mkLight(whiteBulb, edge, z, z % 21 === 0);
-    mkLight(whiteBulb, -edge, z, false);
+    if (!inNotch(1, z - 0.5, z + 0.5)) mkLight(whiteBulb, deckEdge(1, z) - 0.45, z, z % 21 === 0);
+    if (!inNotch(-1, z - 0.5, z + 0.5)) mkLight(whiteBulb, deckEdge(-1, z) + 0.45, z, false);
   }
   for (let z = -130; z <= 50; z += 6) mkLight(greenBulb, -6 + (z + 40) * Math.tan(landingAngle), z, false);
 
-  // life-raft canisters + davits along edges
-  for (let z = -120; z < 120; z += 20) {
-    const r = mesh(new THREE.CylinderGeometry(0.52, 0.52, 2.15, 8), orange, 32.2, DECK_Y + 0.7, z, 0, 0, Math.PI / 2);
-    root.add(r);
-    root.add(mesh(new THREE.CylinderGeometry(0.52, 0.52, 2.15, 8), orange, -32.2, DECK_Y + 0.7, z + 8, 0, 0, Math.PI / 2));
+  // life-raft canisters: small white racks hung on the gallery wall below the deck edge
+  {
+    const canMat = mat(0xe8e6de, { roughness: 0.45, metalness: 0.08 });
+    const bandMat = mat(0x2a2c30, { roughness: 0.5 });
+    const canGeo = new THREE.CylinderGeometry(0.3, 0.3, 1.15, 10);
+    canGeo.rotateX(Math.PI / 2);
+    const spots = [];
+    const skip = (side, z) => (side > 0 && (Math.abs(z - 78) < 11 || Math.abs(z + 88) < 11))
+      || (side < 0 && z > -22 && z < 34);
+    for (const side of [-1, 1]) {
+      for (let z = -130; z <= 110; z += 22) {
+        const zz = z + (side < 0 ? 9 : 0);
+        if (skip(side, zz)) continue;
+        spots.push([side, zz]);
+      }
+    }
+    const im = new THREE.InstancedMesh(canGeo, canMat, spots.length * 4);
+    const d = new THREE.Object3D();
+    let k = 0;
+    for (const [side, z] of spots) {
+      const ex = deckEdge(side, z);
+      const rack = box(bandMat, side * (Math.abs(ex) + 0.18), DECK_Y - 2.6, z, 0.12, 1.5, 2.8);
+      root.add(rack);
+      for (let r = 0; r < 2; r++) for (let c = 0; c < 2; c++) {
+        d.position.set(side * (Math.abs(ex) + 0.55), DECK_Y - 2.95 + r * 0.68, z - 0.62 + c * 1.24);
+        d.updateMatrix(); im.setMatrixAt(k++, d.matrix);
+      }
+    }
+    im.castShadow = true;
+    root.add(im);
   }
 
   // catwalks under deck edges (closed undersides) + railings
+  // follow the real deck edge and stop at the elevator notches
   for (const side of [-1, 1]) {
-    const x = side * 31.6;
-    const walk = box(walkMat, x, DECK_Y - 1.25, 4, 1.7, 0.2, 292);
-    root.add(walk);
-    // closed outer fascia so the walk isn't a thin sliver
-    root.add(box(walkMat, x + side * 0.85, DECK_Y - 1.0, 4, 0.12, 0.7, 292));
-    addRailing(root, railMat, steel, { x: x + side * 0.7, z: -140 }, { x: x + side * 0.7, z: 148 }, DECK_Y - 1.15, 0.75, 2.4, 0);
+    const zs = [];
+    for (let z = -140; z <= 140; z += 10) zs.push(z);
+    for (let i = 0; i < zs.length - 1; i++) {
+      const z0 = zs[i], z1 = zs[i + 1];
+      if (inNotch(side, z0, z1)) continue;
+      const x0 = side * (Math.abs(deckEdge(side, z0)) - 0.95), x1 = side * (Math.abs(deckEdge(side, z1)) - 0.95);
+      const len = Math.hypot(x1 - x0, z1 - z0), ang = Math.atan2(x1 - x0, z1 - z0);
+      const walk = box(walkMat, (x0 + x1) / 2, DECK_Y - 1.25, (z0 + z1) / 2, 1.7, 0.2, len + 0.05);
+      walk.rotation.y = ang;
+      root.add(walk);
+      const fas = box(walkMat, (x0 + x1) / 2 + side * 0.85, DECK_Y - 1.0, (z0 + z1) / 2, 0.12, 0.7, len + 0.05);
+      fas.rotation.y = ang;
+      root.add(fas);
+    }
   }
 
-  // safety nets (landing area port + bow)
+  // safety nets: horizontal, just below the port deck edge, angled slightly up outboard
   const netMat = new THREE.MeshStandardMaterial({
-    color: 0x2a2e32, roughness: 0.7, metalness: 0.15,
-    wireframe: false, transparent: true, opacity: 0.55, side: THREE.DoubleSide,
+    color: 0x2a2e32, roughness: 0.7, metalness: 0.15, transparent: true, opacity: 0.6, side: THREE.DoubleSide,
   });
-  const netGeo = new THREE.PlaneGeometry(2.4, 48, 4, 16);
-  // punch a grid look via wireframe overlay
-  const netWire = new THREE.MeshBasicMaterial({ color: 0x8a9094, wireframe: true, transparent: true, opacity: 0.55 });
-  for (const [x, z, ry, sx, sz] of [
-    [-34.5, -50, 0.45, 2.6, 70],
-    [34.5, 20, -0.45, 2.6, 50],
-  ]) {
-    const n = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz, 3, 10), netMat);
-    n.position.set(x, DECK_Y - 0.6, z);
-    n.rotation.z = x < 0 ? 0.7 : -0.7;
+  const netWire = new THREE.MeshBasicMaterial({ color: 0x8a9094, wireframe: true, transparent: true, opacity: 0.45 });
+  for (const [z0, z1] of [[-104, -66], [-62, -24]]) {
+    const len = z1 - z0, zc = (z0 + z1) / 2;
+    const ex = deckEdge(-1, zc);
+    const g = new THREE.PlaneGeometry(2.2, len, 3, Math.round(len / 2));
+    g.rotateX(-Math.PI / 2);
+    const n = new THREE.Mesh(g, netMat);
+    n.position.set(ex - 1.15, DECK_Y - 0.35, zc);
+    n.rotation.z = -0.16;
     root.add(n);
-    const w = new THREE.Mesh(n.geometry, netWire);
+    const w = new THREE.Mesh(g, netWire);
     w.position.copy(n.position); w.rotation.copy(n.rotation);
     root.add(w);
+    root.add(box(steel, ex - 2.25, DECK_Y - 0.17, zc, 0.08, 0.08, len));
   }
 
   // tie-down points (instanced)
@@ -946,6 +1229,7 @@ export function buildCarrier(scene, opts = {}) {
   for (let z = -140; z < 150; z += 8) {
     for (const x of [-24, -16, 10, 18, 24]) {
       if (Math.abs(x - 20) < 8 && z > -46 && z < 8) continue;
+      if (Math.abs(x) > 20.6 && inNotch(Math.sign(x), z - 0.3, z + 0.3)) continue;
       tiePos.push([x, DECK_Y + 0.14, z]);
     }
   }
@@ -1003,8 +1287,10 @@ export function buildCarrier(scene, opts = {}) {
   // crane aft
   const crane = new THREE.Group();
   crane.position.set(-18, DECK_Y, -140);
-  crane.add(box(steel, 0, 2.1, 0, 3.2, 4.2, 3.2));
-  const boom = box(steel, 0, 6.6, 6.5, 0.38, 0.38, 18.5, -0.48, 0, 0);
+  const craneMat = mat(0x4f565d, { roughness: 0.5, metalness: 0.3 });
+  crane.add(box(craneMat, 0, 1.4, 0, 2.6, 2.8, 2.6));
+  crane.add(box(dark, 0, 2.2, 1.31, 1.6, 0.9, 0.06));
+  const boom = box(craneMat, 0, 5.4, 5.6, 0.34, 0.34, 15, -0.5, 0, 0);
   crane.add(boom);
   root.add(crane);
 
@@ -1024,13 +1310,6 @@ export function buildCarrier(scene, opts = {}) {
   navBulb(0xff2a2a, -16.5, 12.2, 164, litNight);
   navBulb(0x2aff6a, 16.5, 12.2, 164, litNight);
   navBulb(0xfff4e0, 0, 13.5, -165, litNight);
-
-  // ladders on island face
-  if (!low) {
-    for (let i = 0; i < 8; i++) {
-      island.add(box(steel, -7.6, 0.4 + i * 0.7, 14.6, 0.7, 0.08, 0.28));
-    }
-  }
 
   const focus = {
     A: new THREE.Vector3(20.5, DECK_Y + 10, -18),
@@ -1065,7 +1344,9 @@ export function updateCarrier(cv, dt, t, flags) {
   cv.radarLit.emissive.set(radarOn ? 0x44ffcc : 0x220000);
   cv.radarLit.color.set(radarOn ? 0x9aa2a8 : 0x221111);
 
-  cv.hangarTarget = flags.hangarOpen ? 1 : 0;
+  const e1 = cv.elevators[1];
+  const e1Low = e1.overrideY != null || e1.y < cv.deckY - 0.05;
+  cv.hangarTarget = (flags.hangarOpen || cv.forceHangarOpen || e1Low) ? 1 : 0;
   cv.hangarOpen = THREE.MathUtils.damp(cv.hangarOpen, cv.hangarTarget, 3.2, dt);
   const o = cv.hangarOpen;
   cv.doorA.position.z = -12.0 - o * 12.5;
@@ -1075,21 +1356,43 @@ export function updateCarrier(cv, dt, t, flags) {
     cv.hangarLight.userData.extras.forEach((p) => { p.intensity = o * (cv.night ? 3.2 : 0); });
   }
 
-  if (flags.elevatorY) {
-    cv.elevators.forEach((e, i) => {
-      const tgt = flags.elevatorY[i] != null ? flags.elevatorY[i] : e.yDeck;
+  cv.elevators.forEach((e, i) => {
+    if (e.overrideY != null) e.y = e.overrideY;
+    else {
+      const tgt = flags.elevatorY && flags.elevatorY[i] != null ? flags.elevatorY[i] : e.yDeck;
       e.y = THREE.MathUtils.damp(e.y, tgt, 2.4, dt);
-      e.plat.position.y = e.y;
-    });
-  }
-
-  cv.wires.forEach((w, i) => {
-    w.position.y = cv.deckY + 0.22 + Math.sin(t * 4 + i) * 0.012;
+    }
+    e.plat.position.y = e.y;
   });
-  if (flags.jbdUp) {
-    cv.cats.forEach((c, i) => {
-      const up = flags.jbdUp[i] ? 1.12 : 0;
-      c.jbd.rotation.x = THREE.MathUtils.damp(c.jbd.rotation.x, up, 5, dt);
-    });
-  }
+
+  const tmpM = new THREE.Vector3();
+  const seg = (m, a, b) => {
+    tmpM.subVectors(b, a);
+    const L = tmpM.length();
+    m.position.copy(a).addScaledVector(tmpM, 0.5);
+    m.quaternion.setFromUnitVectors(UP_Y, tmpM.divideScalar(L || 1));
+    m.scale.set(1, L, 1);
+  };
+  cv.wires.forEach((w, i) => {
+    if (w.pull) {
+      w.disp = (w.disp || w.c.clone()).copy(w.pull);
+    } else if (w.disp) {
+      w.disp.lerp(w.c, 1 - Math.exp(-7 * dt));
+      if (w.disp.distanceTo(w.c) < 0.05) w.disp = null;
+    }
+    if (w.disp) {
+      seg(w.segA, w.A, w.disp); seg(w.segB, w.disp, w.B);
+      w.segB.visible = true;
+    } else {
+      const c = w.c.clone(); c.y += Math.sin(t * 4 + i) * 0.01;
+      seg(w.segA, w.A, w.B);
+      w.segB.visible = false;
+    }
+  });
+  cv.cats.forEach((c, i) => {
+    const up = (c.jbdWant || (flags.jbdUp && flags.jbdUp[i])) ? 1.12 : 0;
+    c.jbd.rotation.x = THREE.MathUtils.damp(c.jbd.rotation.x, up, 4.5, dt);
+    if (c.shuttleZ != null) c.shuttle.position.z = c.shuttleZ;
+    else c.shuttle.position.z = THREE.MathUtils.damp(c.shuttle.position.z, c.shuttleRest, 1.2, dt);
+  });
 }

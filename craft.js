@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { cloneModel } from './models.js';
+import { cloneModel, setGear } from './models.js';
 
 function ground(obj, fallback = 1.05) {
   return (obj && obj.userData && obj.userData.ground != null) ? obj.userData.ground : fallback;
@@ -286,137 +286,542 @@ function steamSystem(scene, max = 80) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// v5 deck operations: everything lives in the ship's frame (cv.root) so it
+// rocks with the hull. Landings: glide slope -> touchdown -> wire trap ->
+// rollback -> taxi -> port elevator down. Launches: elevator up -> taxi ->
+// JBD + tension -> catapult stroke -> climb-out with gear retraction.
+// ---------------------------------------------------------------------------
+const ANG = THREE.MathUtils.degToRad(-9);
+const TAN = Math.tan(ANG), COS = Math.cos(ANG), SIN = Math.sin(ANG);
+const landX = (z) => -6 + (z + 40) * TAN;
+const GS = Math.tan(THREE.MathUtils.degToRad(3.5));
+const V_APP = 48;          // approach speed (u/s)
+const HOOK_BEHIND = 6.1;   // hook tip distance behind the jet origin
+const TRAP_DIST = 24;      // rollout distance after engaging the wire
+const smooth = (u) => { u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u); };
+const clamp01 = (u) => Math.min(1, Math.max(0, u));
+const angDamp = (a, b, k, dt) => {
+  let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * (1 - Math.exp(-k * dt));
+};
+
+function setFlame(obj, v, len = 1) {
+  const f = obj.userData.flame;
+  if (!f) return;
+  const m = (f.userData && f.userData.mat) || f.material;
+  if (m) m.opacity = v;
+  f.visible = v > 0.01;
+  f.children.forEach((c) => c.scale.set(1, len, 1));
+  if (obj.userData.nozzle) obj.userData.nozzle.material.emissiveIntensity = 0.2 + v * 2.2;
+}
+function setHook(obj, down) {
+  const h = obj.userData.hook;
+  if (!h) return;
+  h.visible = true;
+  h.userData.want = down ? -0.55 : 0;
+}
+function gear(obj, down) {
+  if (obj.userData.fromGltf) setGear(obj, down);
+  else if (obj.userData.gear) obj.userData.gear.visible = down;
+}
+function hookTip(obj, out) {
+  // hook tip in ship frame (approx, from yaw/pitch)
+  const yaw = obj.rotation.y, p = obj.rotation.x;
+  const back = HOOK_BEHIND;
+  out.set(obj.position.x - Math.sin(yaw) * back * Math.cos(p),
+    obj.position.y + 0.15 + Math.sin(p) * back, obj.position.z - Math.cos(yaw) * back * Math.cos(p));
+  return out;
+}
+
+function makePath(pts) {
+  const curve = new THREE.CatmullRomCurve3(pts.map(([x, z]) => new THREE.Vector3(x, 0, z)), false, 'centripetal', 0.5);
+  return { curve, len: curve.getLength() };
+}
+function samplePath(path, s, outPos) {
+  const u = clamp01(s / path.len);
+  path.curve.getPointAt(u, outPos);
+  const tg = path.curve.getTangentAt(Math.min(0.999, Math.max(0.001, u)));
+  return Math.atan2(tg.x, tg.z);
+}
+
 export function createOps(scene, cv, opts = {}) {
   const low = !!opts.low;
   const models = opts.models || {};
+  const host = cv.root;
+  const DY = cv.deckY;
   const jets = [];
   const pool = [];
   const park = [];
   const crew = [];
-  const steam = steamSystem(scene, low ? 36 : 110);
+  const steam = steamSystem(host, low ? 36 : 110);
+  const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
+  const E0 = cv.elevators[0], E1 = cv.elevators[1];
+  const CAT = cv.cats[1]; // starboard bow cat (x = 8)
 
+  // ---------------- helicopter (always on the pad, never pops) -------------
   const heli = makeHeli({ models });
-  heli.position.copy(cv.pad.position);
-  heli.position.y = cv.deckY + ground(heli, 1.15);
-  heli.visible = false;
-  scene.add(heli);
+  const padP = cv.pad.position;
+  heli.position.set(padP.x, DY + ground(heli, 1.15), padP.z);
+  heli.rotation.y = -0.35;
+  host.add(heli);
+  const H = { rpm: 0, lift: 0, yaw: -0.35, ph: 0 };
 
+  // ---------------- crew in safe zones (never in the landing area) ---------
+  const homes = [
+    [1.0, 84, 0.0], [15.5, 84, -0.6], [16.0, 72, -1.2],      // cat crew / shooter
+    [-27, -108, 0.6], [-28.5, -103, 0.9],                     // LSO platform
+    [10, -6, -1.6], [11, -20, -1.6], [12, 22, 3.0],           // island side
+    [25, 24, 3.4], [26, 40, -2.8], [25, 58, 3.1],             // fwd starboard row
+    [20, -118, 0.4], [25, -110, -0.4], [22, -58, 1.6],        // aft starboard
+    [-22, 104, 2.6], [-18, 124, -2.4],                        // bow port
+  ];
   const colors = [0xe8c84a, 0x3dbe6a, 0xe8e8e8, 0xd4483a, 0x3aa0e8];
-  const crewHome = [];
-  for (let i = 0; i < (low ? 8 : 16); i++) {
+  homes.slice(0, low ? 8 : 16).forEach(([x, z, yaw], i) => {
     const c = makeCrew(colors[i % colors.length], { models });
-    const hx = (i % 2 ? 14 : -14) + (i % 5) * 1.2;
-    const hz = -40 + i * 9;
-    c.position.set(hx, cv.deckY + 0.05, hz);
-    c.userData.home = new THREE.Vector3(hx, cv.deckY + 0.05, hz);
+    c.position.set(x, DY + 0.05, z);
+    c.rotation.y = yaw;
+    c.userData.home = new THREE.Vector3(x, DY + 0.05, z);
     c.userData.goal = c.userData.home.clone();
-    c.userData.phase = Math.random() * 20;
-    scene.add(c);
+    c.userData.yaw0 = yaw;
+    c.userData.phase = Math.random() * 8;
+    host.add(c);
     crew.push(c);
-    crewHome.push(c);
-  }
+  });
 
+  // ---------------- vehicles -------------------------------------------------
   const tractor = makeTractor({ models });
-  tractor.position.set(18, cv.deckY, 40);
-  tractor.rotation.y = Math.PI;
-  scene.add(tractor);
+  host.add(tractor);
   const truck = makeFireTruck({ models });
-  truck.position.set(18, cv.deckY, -28);
-  truck.rotation.y = -0.2;
-  scene.add(truck);
+  truck.position.set(8.5, DY + ground(truck, 0), -24);
+  truck.rotation.y = 0.15;
+  host.add(truck);
 
-  function allocJet() {
-    let j = pool.pop();
-    if (!j) {
-      j = { obj: makeJet({ models }), mode: 'idle' };
-      scene.add(j.obj);
-    }
-    j.obj.visible = true;
-    j.alive = true;
-    jets.push(j);
-    return j;
-  }
-  function freeJet(j) {
-    j.alive = false;
-    j.obj.visible = false;
-    if (j.obj.userData.flame) j.obj.userData.flame.material.opacity = 0;
-    if (j.obj.userData.nozzle) j.obj.userData.nozzle.material.emissiveIntensity = 0.2;
-    const ix = jets.indexOf(j);
-    if (ix >= 0) jets.splice(ix, 1);
-    pool.push(j);
-  }
-
+  // ---------------- parked aircraft -----------------------------------------
   function setHangarPark(n) {
     while (park.length < n) {
       const p = makeJet({ folded: true, models });
-      p.scale.setScalar(0.92);
+      p.scale.setScalar(0.9);
       cv.parkRoot.add(p);
       park.push(p);
     }
     park.forEach((p, i) => {
       p.visible = i < n;
       const row = i % 2, col = Math.floor(i / 2);
-      p.position.set(row * 3.4 - 1.4, ground(p, 0.7), -16 + col * 10);
-      p.rotation.set(0, (row ? 1 : -1) * 0.08, 0);
+      p.position.set(row ? 4.6 : -2.4, ground(p, 0.7) * 0.9, col ? 13 : -18);
+      p.rotation.set(0, (row ? 1 : -1) * 0.05 + Math.PI, 0);
     });
   }
   setHangarPark(4);
-
   const deckPark = [];
-  const spots = [
-    [16, 48], [16, 62], [16, 34], [-16, 50], [14, -40], [14, -54],
-  ];
-  spots.forEach(([x, z], i) => {
-    if (low && i > 3) return;
+  [[19, 34], [19, 49], [15, -40], [15, -56]].forEach(([x, z]) => {
     const p = makeJet({ folded: true, models });
-    p.position.set(x, cv.deckY + ground(p, 1.05), z);
+    p.position.set(x, DY + ground(p, 1.05), z);
     p.rotation.y = Math.PI;
-    scene.add(p);
+    host.add(p);
     deckPark.push(p);
   });
 
+  // ---------------- jets pool -------------------------------------------------
+  function allocJet() {
+    let j = pool.pop();
+    if (!j) {
+      j = { obj: makeJet({ models }) };
+      j.obj.rotation.order = 'YXZ';
+      host.add(j.obj);
+    }
+    Object.assign(j, { mode: 'idle', t: 0, alive: true, wire: null, s: 0, v: 0, doorsOk: false });
+    j.obj.visible = false;
+    j.obj.rotation.set(0, 0, 0);
+    gear(j.obj, true);
+    setHook(j.obj, false);
+    if (j.obj.userData.hook) j.obj.userData.hook.rotation.x = 0;
+    setFlame(j.obj, 0);
+    jets.push(j);
+    return j;
+  }
+  function freeJet(j) {
+    j.alive = false;
+    j.obj.visible = false;
+    setFlame(j.obj, 0);
+    if (j.wire) { j.wire.pull = null; j.wire = null; }
+    const ix = jets.indexOf(j);
+    if (ix >= 0) jets.splice(ix, 1);
+    pool.push(j);
+  }
+
+  // status jets on elevators (3D job indicator) — rise from the hangar, never pop
   const elevJets = cv.elevators.map((e) => {
-    const j = makeJet({ models });
+    const j = makeJet({ folded: true, models });
     j.visible = false;
-    scene.add(j);
-    return { j, e, on: false };
+    host.add(j);
+    return { j, e, on: false, u: 0 };
   });
 
+  let pendLand = 0, pendLaunch = 0;
   const seen = new Set();
   let inkBusy = false, heliOn = 0;
 
-  function launchFromCat(id, model) {
-    const cat = cv.cats[id % cv.cats.length];
+  const landBusy = () => jets.some((j) => j.kind === 'land' && (j.mode !== 'taxi' || j.s < j.path.len * 0.4) && j.mode !== 'elev' && j.mode !== 'stowed');
+  const launchStaging = () => jets.some((j) => j.kind === 'launch' && ['eDown', 'rollOut', 'eUp', 'taxi', 'hold'].includes(j.mode));
+  const catBusy = (self) => jets.some((j) => j !== self && j.kind === 'launch' && (j.mode === 'tension' || (j.mode === 'stroke' && j.obj.position.z < 110)));
+
+  function startLanding(forceWire) {
     const j = allocJet();
-    j.mode = 'cat';
-    j.t = 0;
-    j.model = model;
-    j.cat = cat;
-    j.obj.position.set(cat.x, cv.deckY + ground(j.obj, 1.0), cat.z0 + 4);
-    j.obj.rotation.set(0, 0, 0);
-    if (j.obj.userData.nozzle) j.obj.userData.nozzle.material.emissiveIntensity = 2.4;
-    if (j.obj.userData.flame) j.obj.userData.flame.material.opacity = 0.85;
-    if (j.obj.userData.gear) j.obj.userData.gear.visible = true;
-    crew.forEach((c, i) => {
-      if (i > 7) return;
-      const side = i % 2 ? 1 : -1;
-      c.userData.goal.set(cat.x + side * (4 + (i % 3)), cv.deckY + 0.05, cat.z0 + 2 + i * 1.4);
-    });
-    steam.burst(new THREE.Vector3(cat.x, cv.deckY + 0.6, cat.z0 + 6), 18, 1.2);
+    j.kind = 'land';
+    j.wire = null;
+    const wi = forceWire != null ? forceWire : (Math.random() < 0.6 ? 1 : (Math.random() < 0.5 ? 2 : 0));
+    j.wireIx = wi;
+    j.zTD = cv.wires[wi].z + 2.1;          // touchdown point of the jet origin
+    j.zStart = j.zTD - 300 * COS;
+    j.mode = 'approach';
+    j.v = V_APP;
+    j.obj.position.set(landX(j.zStart), DY + 300 * GS, j.zStart);
+    j.obj.visible = true;
+    gear(j.obj, true);
+    setHook(j.obj, true);
+    j.lat = 3.2;
     return j;
   }
 
-  function recoverLanding(model) {
+  function startLaunch() {
     const j = allocJet();
-    j.mode = 'land';
+    j.kind = 'launch';
+    j.mode = 'eDown';
     j.t = 0;
-    j.model = model;
-    const ang = THREE.MathUtils.degToRad(-9);
-    j.obj.position.set(-6 + Math.tan(ang) * (-40), cv.deckY + 28, -220);
-    j.obj.rotation.set(0.18, ang, 0);
-    if (j.obj.userData.gear) j.obj.userData.gear.visible = true;
-    if (j.obj.userData.flame) j.obj.userData.flame.material.opacity = 0;
+    E0.owner = j;
+    j.obj.visible = false;
+    gear(j.obj, true);
     return j;
+  }
+
+  // landing-taxi path from the stop point to the port elevator E1
+  function landPath(x, z) {
+    return makePath([
+      [x, z], [x + SIN * 7, z + COS * 7], [-14, z + 20], [-25.5, -26], [-28.5, -10], [E1.x, E1.z],
+    ]);
+  }
+  // launch-taxi path from E0 (nose -x) around to the cat hold (8, 76) nose +z
+  const launchPath = makePath([
+    [E0.x, E0.z], [E0.x - 3.5, E0.z], [23.0, 74.5], [18.25, 62.4], [11.6, 65.0], [8.4, 71.0], [CAT.x, 76.5],
+  ]);
+
+  // ---------------------------------------------------------------- update --
+  function updateJet(j, dt) {
+    const o = j.obj;
+    j.t += dt;
+    const yG = DY + ground(o, 1.0);
+    // hook animation
+    const hk = o.userData.hook;
+    if (hk) {
+      hk.rotation.x = THREE.MathUtils.damp(hk.rotation.x, hk.userData.want || 0, 4, dt);
+      hk.visible = !!hk.userData.want || hk.rotation.x < -0.03;
+    }
+
+    switch (j.mode) {
+      case 'approach': {
+        const z = o.position.z + j.v * COS * dt;
+        const d = Math.max(0, (j.zTD - z) / COS);
+        const lat = j.lat * Math.pow(d / 300, 1.6);
+        const latV = -1.6 * j.lat * Math.pow(d / 300, 0.6) / 300 * j.v;
+        o.position.set(landX(z) + lat * COS, yG + 0.18 + d * GS, z - lat * SIN);
+        o.rotation.set(-0.075, ANG, THREE.MathUtils.clamp(-latV * 0.08, -0.25, 0.25));
+        setFlame(o, 0.12, 0.6);
+        if (z >= j.zTD) {
+          o.position.set(landX(j.zTD), yG + 0.18, j.zTD);
+          j.mode = 'touch'; j.t = 0;
+          steam.burst(tmp.set(o.position.x, DY + 0.3, o.position.z - 2.3), 10, 0.4);
+        }
+        break;
+      }
+      case 'touch': {
+        // mains on deck; hook skims until it reaches the target wire
+        const z = o.position.z + j.v * COS * dt;
+        o.position.set(landX(z), yG + 0.18 * (1 - smooth(j.t / 0.35)), z);
+        o.rotation.set(-0.075 * (1 - smooth(j.t / 0.35)), ANG, 0);
+        setFlame(o, 0.55, 0.9);      // full power on touchdown (bolter insurance)
+        const w = cv.wires[j.wireIx];
+        if (hookTip(o, tmp).z >= w.z) {
+          j.mode = 'trap'; j.t = 0; j.wire = w;
+          j.s0 = z; j.T = 2 * TRAP_DIST / j.v; j.a = j.v / j.T;
+        }
+        break;
+      }
+      case 'trap': {
+        const tt = Math.min(j.t, j.T);
+        const s = j.v * tt - 0.5 * j.a * tt * tt;
+        const z = j.s0 + s * COS;
+        const dip = Math.sin(clamp01(j.t / j.T) * Math.PI) * 0.035;
+        o.position.set(landX(z), yG, z);
+        o.rotation.set(Math.max(0, dip), ANG, 0);
+        setFlame(o, 0.5 * (1 - clamp01(j.t / j.T)), 0.8);
+        j.wire.pull = hookTip(o, tmp2).clone().setY(DY + 0.3);
+        if (j.t >= j.T) { j.mode = 'rollback'; j.t = 0; j.zStop = z; }
+        break;
+      }
+      case 'rollback': {
+        const u = smooth(j.t / 0.9);
+        const z = j.zStop - 1.4 * u * COS;
+        o.position.set(landX(z), yG, z);
+        o.rotation.set(0, ANG, 0);
+        setFlame(o, 0);
+        j.wire.pull = hookTip(o, tmp2).clone().setY(DY + 0.3);
+        if (j.t > 0.9) {
+          setHook(o, false);
+          j.wire.pull = null; j.wire = null;
+          j.mode = 'hold'; j.t = 0;
+        }
+        break;
+      }
+      case 'hold': {
+        if (j.t > 0.7) {
+          j.path = landPath(o.position.x, o.position.z);
+          j.mode = 'taxi'; j.t = 0; j.s = 0; j.v = 0;
+        }
+        break;
+      }
+      case 'taxi': {
+        const p = j.path;
+        const remain = p.len - j.s;
+        let vmax = Math.min(7.5, 0.35 + remain * 1.1);
+        // wait short of the elevator if it is busy
+        const E = j.kind === 'land' ? E1 : null;
+        if (E && E.owner && E.owner !== j && remain < 16) vmax = 0;
+        if (E && remain < 30 && (!E.owner || E.owner === j)) cv.forceHangarOpen = true;
+        if (j.kind === 'launch' && remain < 1.5) vmax = Math.min(vmax, remain * 1.5);
+        j.v = THREE.MathUtils.damp(j.v, vmax, 2.2, dt);
+        j.s = Math.min(p.len, j.s + j.v * dt);
+        const yaw = samplePath(p, j.s, tmp);
+        o.position.set(tmp.x, yG, tmp.z);
+        o.rotation.set(0, j.t < 0.05 ? o.rotation.y : angDamp(o.rotation.y, yaw, 7, dt), 0);
+        setFlame(o, 0);
+        if (remain < 0.02) {
+          j.v = 0;
+          o.rotation.y = yaw;
+          if (j.kind === 'land') {
+            if (!E1.owner) { E1.owner = j; j.mode = 'elev'; j.t = 0; }
+          } else { j.mode = 'hold2'; j.t = 0; }
+        }
+        break;
+      }
+      case 'elev': {
+        // E1 descends to the hangar deck, the jet turns inboard and rolls into the
+        // bay through the open doors, then the elevator returns empty.
+        const plat = E1.plat.position;
+        if (!j.doorsOk) {
+          cv.forceHangarOpen = true;
+          if (cv.hangarOpen < 0.95) { j.t = 0; o.position.y = plat.y + ground(o, 1.0); break; }
+          j.doorsOk = true;
+          jets.filter((k) => k !== j && k.mode === 'stowed').forEach((k) => freeJet(k));
+        }
+        if (j.t < 4.5) E1.overrideY = DY - (DY - cv.hangarY) * smooth(j.t / 4.5);
+        else {
+          E1.overrideY = cv.hangarY;
+          o.rotation.y = THREE.MathUtils.lerp(0, Math.PI / 2, smooth((j.t - 4.6) / 1.8));
+          const u = smooth((j.t - 5.6) / 4.4);
+          o.position.x = E1.x + 13.5 * u;
+          o.position.z = E1.z - 0.5 * smooth((j.t - 4.6) / 1.8);
+          if (j.t > 10.2) { j.mode = 'stowed'; j.t = 0; }
+        }
+        o.position.y = plat.y + ground(o, 1.0);
+        break;
+      }
+      case 'stowed': {
+        if (j.t < 4.5) {
+          E1.overrideY = cv.hangarY + (DY - cv.hangarY) * smooth(j.t / 4.5);
+        } else if (E1.owner === j) {
+          E1.overrideY = null; E1.owner = null; E1.y = DY;
+          cv.forceHangarOpen = false;
+        }
+        o.position.y = cv.hangarY + ground(o, 1.0);
+        break;
+      }
+      // ---- launch ----
+      case 'eDown': {
+        if (j.t < 4) E0.overrideY = DY - (DY - cv.hangarY) * smooth(j.t / 4);
+        else { E0.overrideY = cv.hangarY; j.mode = 'rollOut'; j.t = 0; }
+        break;
+      }
+      case 'rollOut': {
+        const u = smooth(j.t / 3.2);
+        o.visible = true;
+        o.position.set(E0.x - 13 + 13 * u, cv.hangarY + ground(o, 1.0), E0.z);
+        o.rotation.set(0, -Math.PI / 2, 0);
+        if (j.t > 3.4) { j.mode = 'eUp'; j.t = 0; }
+        break;
+      }
+      case 'eUp': {
+        const u = smooth(j.t / 4.5);
+        E0.overrideY = cv.hangarY + (DY - cv.hangarY) * u;
+        o.position.y = E0.overrideY + ground(o, 1.0);
+        if (j.t > 4.7) {
+          E0.overrideY = null; E0.y = DY;
+          j.mode = 'taxi'; j.t = 0; j.s = 0; j.v = 0; j.path = launchPath;
+        }
+        break;
+      }
+      case 'hold2': {
+        if (E0.owner === j && j.s > 10) E0.owner = null;
+        if (!catBusy(j)) { j.mode = 'tension'; j.t = 0; }
+        break;
+      }
+      case 'tension': {
+        if (E0.owner === j) E0.owner = null;
+        CAT.jbdWant = 1;
+        CAT.shuttleZ = THREE.MathUtils.lerp(CAT.shuttle.position.z, o.position.z + 2.6, 1 - Math.exp(-6 * dt));
+        o.position.set(CAT.x, yG - 0.12 * smooth(j.t / 0.8), o.position.z);  // nose strut kneels into tension
+        o.rotation.set(0.012 * smooth(j.t / 0.8), 0, 0);
+        setFlame(o, Math.min(1, j.t / 0.7) * (0.82 + Math.random() * 0.18), 1.0 + 0.6 * smooth(j.t / 0.7));
+        if (Math.random() < 0.25 && !low) steam.burst(tmp.set(CAT.x, DY + 0.2, o.position.z + 6), 1, 0.4);
+        if (j.t > 2.4) {
+          j.mode = 'stroke'; j.t = 0; j.z0 = o.position.z;
+          const D = CAT.z1 + 4 - j.z0;
+          j.T = 2.1; j.a = 2 * D / (j.T * j.T);
+          steam.burst(tmp.set(CAT.x, DY + 0.4, j.z0 + 4), 14, 1.1);
+        }
+        break;
+      }
+      case 'stroke': {
+        const tt = Math.min(j.t, j.T);
+        const z = j.z0 + 0.5 * j.a * tt * tt;
+        o.position.set(CAT.x, yG - 0.12 * (1 - smooth(j.t / 0.25)), z);
+        o.rotation.set(0, 0, 0);
+        CAT.shuttleZ = Math.min(CAT.z1 - 1, z + 2.6);
+        setFlame(o, 0.85 + Math.random() * 0.15, 1.7);
+        if (j.t > 0.5) CAT.jbdWant = 0;
+        if (Math.random() < 0.6) steam.burst(tmp.set(CAT.x, DY + 0.25, z - 4), 2, 0.7);
+        if (j.t >= j.T) {
+          j.mode = 'fly'; j.t = 0; j.v = j.a * j.T; j.vy = 0;
+          CAT.shuttleZ = null;
+        }
+        break;
+      }
+      case 'fly': {
+        j.v += dt * 9;
+        const climb = THREE.MathUtils.lerp(-1.5, 15, smooth((j.t - 0.25) / 1.8));
+        o.position.y += climb * dt;
+        o.rotation.x = THREE.MathUtils.damp(o.rotation.x, -0.17, 1.8, dt);
+        const turn = smooth((j.t - 2.6) / 2.0);
+        o.rotation.y += turn * 0.12 * dt;
+        o.rotation.z = THREE.MathUtils.damp(o.rotation.z, -0.32 * turn, 2, dt);
+        o.position.x += Math.sin(o.rotation.y) * j.v * dt;
+        o.position.z += Math.cos(o.rotation.y) * j.v * dt;
+        setFlame(o, 0.7 + Math.random() * 0.2, 1.5);
+        if (j.t > 0.9 && o.userData.gearDown) gear(o, false);
+        if (j.t > 8) freeJet(j);
+        break;
+      }
+      default: break;
+    }
+  }
+
+  function update(dt, t) {
+    steam.update(dt);
+
+    // schedule
+    if (pendLand > 0 && !landBusy()) { pendLand--; startLanding(); }
+    if (pendLaunch > 0 && !launchStaging() && !E0.owner) { pendLaunch--; startLaunch(); }
+
+    for (let i = jets.length - 1; i >= 0; i--) updateJet(jets[i], dt);
+
+    // helicopter: spool, lift, gentle orbit, settle, spool down
+    const want = heliOn > 0;
+    const rpmT = want ? 30 : (H.lift > 0.02 ? 30 : 0);
+    H.rpm = THREE.MathUtils.damp(H.rpm, rpmT, want ? 0.7 : 0.45, dt);
+    const liftT = want && H.rpm > 24 ? 1 : 0;
+    H.lift = THREE.MathUtils.damp(H.lift, liftT, 0.8, dt);
+    if (H.lift < 0.002 && !want) H.lift = 0;
+    H.ph += dt * 0.22 * H.lift;
+    const r = 3.2 * H.lift;
+    heli.position.set(padP.x + Math.sin(H.ph) * r, DY + ground(heli, 1.15) + H.lift * (5.5 + Math.sin(t * 1.3) * 0.25), padP.z + (Math.cos(H.ph) - 1) * r * 0.6);
+    H.yaw = THREE.MathUtils.damp(H.yaw, -0.35 + Math.sin(H.ph * 0.7) * 0.4 * H.lift, 1.2, dt);
+    heli.rotation.set(-0.04 * H.lift, H.yaw, Math.sin(H.ph) * 0.03 * H.lift);
+    const rot = heli.userData.rotor;
+    if (rot) {
+      rot.rotation.y += dt * H.rpm;
+      const ud = rot.userData || {};
+      if (ud.discMat) {
+        const f = clamp01((H.rpm - 12) / 14);
+        ud.discMat.opacity = f * 0.4;
+        if (ud.disc) ud.disc.visible = f > 0.01;
+      }
+    }
+    if (heli.userData.tailRotor) heli.userData.tailRotor.rotation.x += dt * H.rpm * 1.4;
+
+    // crew: small idle wander around their safe home spots
+    crew.forEach((c, i) => {
+      const u = c.userData;
+      u.phase += dt;
+      if (u.phase > 5 + (i % 4)) {
+        u.phase = 0;
+        if (Math.random() < 0.5) u.goal.copy(u.home);
+        else u.goal.set(u.home.x + (Math.random() - 0.5) * 2.4, u.home.y, u.home.z + (Math.random() - 0.5) * 2.4);
+      }
+      const dx = u.goal.x - c.position.x, dz = u.goal.z - c.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.08) {
+        const sp = Math.min(1.3, d * 2);
+        c.position.x += (dx / d) * dt * sp;
+        c.position.z += (dz / d) * dt * sp;
+        c.position.y = DY + 0.05 + Math.abs(Math.sin(t * 9 + i)) * 0.03;
+        c.rotation.y = angDamp(c.rotation.y, Math.atan2(dx, dz), 6, dt);
+      } else {
+        c.position.y = DY + 0.05;
+        c.rotation.y = angDamp(c.rotation.y, u.yaw0, 1.5, dt);
+      }
+    });
+
+    // tractor: smooth slow loop starboard-forward of the island (clear of parked jets)
+    const ta = t * 0.11;
+    tractor.position.set(20 + Math.cos(ta) * 4.2, DY + ground(tractor, 0), 12 + Math.sin(ta) * 3.0);
+    tractor.rotation.y = Math.atan2(-Math.sin(ta) * 4.2, Math.cos(ta) * 3.0);
+
+    // status jet (3D job indicator) on the aft starboard elevator:
+    // platform drops empty, rises with the jet, lowers it again when the job ends.
+    elevJets.forEach((ej) => {
+      const e = ej.e;
+      const Hy = cv.hangarY;
+      const want = ej.on;
+      if (!ej.st) ej.st = 'idle';
+      if (ej.st === 'idle') {
+        ej.j.visible = false;
+        if (want && !e.owner) { e.owner = ej; ej.st = 'dropping'; ej.k = 0; }
+        return;
+      }
+      ej.k += dt;
+      let y = DY;
+      let xOff = 0.6;
+      if (ej.st === 'dropping') {
+        y = DY - (DY - Hy) * smooth(ej.k / 4);
+        if (ej.k >= 4) { ej.st = want ? 'rollin' : 'returning'; ej.k = 0; }
+      } else if (ej.st === 'rollin') {
+        y = Hy; xOff = 0.6 + 12 * (1 - smooth(ej.k / 3.2));
+        if (ej.k >= 3.4) { ej.st = 'rising'; ej.k = 0; }
+      } else if (ej.st === 'rising') {
+        y = Hy + (DY - Hy) * smooth(ej.k / 4.5);
+        if (ej.k >= 4.5) { ej.st = 'up'; ej.k = 0; }
+      } else if (ej.st === 'up') {
+        y = DY;
+        if (!want) { ej.st = 'lowering'; ej.k = 0; }
+      } else if (ej.st === 'lowering') {
+        y = DY - (DY - Hy) * smooth(ej.k / 4.5);
+        if (ej.k >= 4.5) { ej.st = 'rollout'; ej.k = 0; }
+      } else if (ej.st === 'rollout') {
+        y = Hy; xOff = 0.6 + 12 * smooth(ej.k / 3.2);
+        if (ej.k >= 3.4) { ej.st = 'returning'; ej.k = 0; }
+      } else if (ej.st === 'returning') {
+        y = Hy + (DY - Hy) * smooth(ej.k / 4);
+        if (ej.k >= 4) {
+          ej.st = 'idle'; e.overrideY = null; e.owner = null; e.y = DY; ej.j.visible = false;
+          return;
+        }
+      }
+      e.overrideY = y;
+      ej.j.visible = ['rollin', 'rising', 'up', 'lowering', 'rollout'].includes(ej.st);
+      ej.j.position.set(e.x - e.side * xOff, y + ground(ej.j, 1.05), e.z);
+      ej.j.rotation.set(0, e.side > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+    });
   }
 
   function applyState(st) {
@@ -429,50 +834,40 @@ export function createOps(scene, cv, opts = {}) {
     const c3 = S.comfy3d || {};
 
     const bOnline = (M.B || {}).online === true;
-    setHangarPark(bOnline ? 5 : 2);
+    setHangarPark(bOnline ? 4 : 2);
 
     for (const ev of events) {
       const id = ev.id;
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      if (ev.terminal === 'C' || ev.model === 'INKLING' || ev.model === 'INKLING-2' || ev.model === 'LLM') launchFromCat(0, ev.model || 'INKLING');
-      else if (ev.terminal === 'D' && (ev.model || '').indexOf('BONSAI') < 0) recoverLanding(ev.model || 'Z-IMAGE');
-      else if (ev.terminal === 'E') launchFromCat(1, ev.model || 'TRELLIS.2');
-      else if (ev.terminal === 'D') recoverLanding(ev.model);
+      if (ev.terminal === 'C' || ev.model === 'INKLING' || ev.model === 'INKLING-2' || ev.model === 'LLM') launch();
+      else if (ev.terminal === 'D' && (ev.model || '').indexOf('BONSAI') < 0) land();
+      else if (ev.terminal === 'E') launch();
+      else if (ev.terminal === 'D') land();
     }
     if (seen.size > 200) {
       const keep = new Set(events.map((e) => e.id));
       for (const k of seen) if (!keep.has(k)) seen.delete(k);
     }
-
-    if (ink.busy && !inkBusy) launchFromCat(1, 'INKLING-2');
+    if (ink.busy && !inkBusy) launch();
     inkBusy = !!ink.busy;
-
-    if (z.current && z.queue_running > 0 && !jets.some((j) => j.mode === 'land')) {
-      recoverLanding(z.current.model || 'Z-IMAGE');
-    }
+    if (z.current && z.queue_running > 0 && !jets.some((j) => j.kind === 'land' && j.mode !== 'stowed') && pendLand === 0) land();
 
     heliOn = q.busy ? 1 : 0;
 
     const running = !!(c3.current && (c3.queue_running || 0) > 0);
-    const which = running ? (Math.abs(hash(c3.current.prompt_id || c3.current.model || 'e')) % 3) : -1;
-    cv.elevators.forEach((e, i) => {
-      const up = running && i === which;
-      e.target = up ? e.yHangar + (e.yDeck - e.yHangar) * 0.98 : e.yDeck;
-    });
-    elevJets.forEach((ej, i) => {
-      const up = running && i === which;
-      ej.on = up;
-      ej.j.visible = up;
-    });
+    // E0 serves launches and E1 recoveries, so the 3D-job indicator uses E2
+    elevJets.forEach((ej, i) => { ej.on = running && i === 2; });
 
     return {
       hangarOpen: bOnline,
       radarOn: st.upstream !== 'down',
-      elevatorY: cv.elevators.map((e) => e.target),
-      jbdUp: cv.cats.map((_, i) => jets.some((j) => j.mode === 'cat' && j.cat === cv.cats[i] && j.t < 1.2)),
+      elevatorY: null,
+      jbdUp: null,
     };
   }
+  function land() { if (pendLand < 2) pendLand++; }
+  function launch() { if (pendLaunch < 2) pendLaunch++; }
 
   function hash(s) {
     let h = 0;
@@ -480,101 +875,12 @@ export function createOps(scene, cv, opts = {}) {
     return h;
   }
 
-  function update(dt, t) {
-    steam.update(dt);
-    const wantVis = heliOn > 0;
-    if (wantVis) heli.visible = true;
-    if (heli.visible) {
-      heli.userData.rotor.rotation.y += dt * (wantVis ? 28 : 6);
-      heli.userData.tailRotor.rotation.x += dt * (wantVis ? 40 : 8);
-      const hover = wantVis ? 2.4 + Math.sin(t * 1.6) * 0.35 : 1.15;
-      heli.position.y = THREE.MathUtils.damp(heli.position.y, cv.deckY + hover, 2.2, dt);
-      if (wantVis) {
-        heli.position.x = cv.pad.position.x + Math.sin(t * 0.25) * 6;
-        heli.position.z = cv.pad.position.z + Math.cos(t * 0.25) * 6;
-      }
-      if (!wantVis && heli.position.y < cv.deckY + 1.3) {
-        heli.userData.rotor.rotation.y += dt * 2;
-        if (Math.abs(heli.userData.rotor.rotation.y % (Math.PI * 2)) < 0.2) heli.visible = false;
-      }
-    }
+  // debug / screenshot helpers
+  function forceLand() { return startLanding(1); }
 
-    // crew wander between homes and goals
-    crew.forEach((c, i) => {
-      c.userData.phase += dt;
-      if (c.userData.phase > 6 + (i % 5)) {
-        c.userData.phase = 0;
-        if (Math.random() < 0.4) c.userData.goal.copy(c.userData.home);
-        else c.userData.goal.set(
-          c.userData.home.x + (Math.random() - 0.5) * 16,
-          cv.deckY + 0.05,
-          c.userData.home.z + (Math.random() - 0.5) * 20,
-        );
-      }
-      const g = c.userData.goal;
-      const dx = g.x - c.position.x, dz = g.z - c.position.z;
-      const d = Math.hypot(dx, dz);
-      if (d > 0.15) {
-        c.position.x += (dx / d) * dt * 2.2;
-        c.position.z += (dz / d) * dt * 2.2;
-        c.position.y = cv.deckY + 0.05 + Math.abs(Math.sin(t * 10 + i)) * 0.04;
-        c.rotation.y = Math.atan2(dx, dz);
-      }
-    });
-
-    // tractor patrol
-    tractor.position.z = 36 + Math.sin(t * 0.15) * 18;
-    tractor.rotation.y = Math.sin(t * 0.15) > 0 ? 0 : Math.PI;
-
-    elevJets.forEach((ej) => {
-      if (!ej.on) return;
-      ej.j.position.set(ej.e.plat.position.x, ej.e.plat.position.y + ground(ej.j, 1.05), ej.e.plat.position.z);
-      ej.j.rotation.set(0, Math.PI / 2, 0);
-    });
-
-    for (let i = jets.length - 1; i >= 0; i--) {
-      const j = jets[i];
-      j.t += dt;
-      if (j.mode === 'cat') {
-        const u = Math.min(1, j.t / 2.1);
-        const z = THREE.MathUtils.lerp(j.cat.z0 + 4, j.cat.z1 + 8, u * u);
-        j.obj.position.x = j.cat.x;
-        j.obj.position.z = z;
-        j.obj.position.y = cv.deckY + ground(j.obj, 1.0) + (u > 0.72 ? Math.pow((u - 0.72) / 0.28, 2) * 18 : 0);
-        j.obj.rotation.x = u > 0.72 ? -0.28 * ((u - 0.72) / 0.28) : 0;
-        if (j.obj.userData.flame) {
-          j.obj.userData.flame.material.opacity = 0.5 + Math.random() * 0.5;
-          j.obj.userData.flame.scale.set(1, 1 + u * 1.6, 1);
-        }
-        if (j.obj.userData.gear && u > 0.55) j.obj.userData.gear.visible = false;
-        if (u < 0.85 && Math.random() < 0.5) steam.burst(j.obj.position.clone().setY(cv.deckY + 0.4), 2, 0.8);
-        if (j.t > 2.1) { j.mode = 'fly'; j.t = 0; }
-      } else if (j.mode === 'fly') {
-        const fwd = new THREE.Vector3(0, 0, 1).applyEuler(j.obj.rotation);
-        j.obj.position.addScaledVector(fwd, dt * (70 + j.t * 18));
-        j.obj.position.y += dt * 16;
-        j.obj.rotation.x = THREE.MathUtils.damp(j.obj.rotation.x, -0.12, 2, dt);
-        if (j.obj.userData.flame) j.obj.userData.flame.material.opacity = 0.35 + Math.random() * 0.3;
-        if (j.t > 6 || j.obj.position.length() > 900) freeJet(j);
-      } else if (j.mode === 'land') {
-        const ang = THREE.MathUtils.degToRad(-9);
-        const u = Math.min(1, j.t / 5.5);
-        const z = THREE.MathUtils.lerp(-220, -70, u);
-        const x = -6 + (z + 40) * Math.tan(ang);
-        const yG = ground(j.obj, 1.0);
-        const yAir = THREE.MathUtils.lerp(28, yG, Math.min(1, u / 0.72));
-        j.obj.position.set(x, cv.deckY + (u < 0.72 ? yAir : yG), z);
-        j.obj.rotation.set(u < 0.72 ? 0.14 * (1 - u / 0.72) : 0, ang, 0);
-        if (j.obj.userData.gear) j.obj.userData.gear.visible = true;
-        if (u >= 0.72 && u < 0.74) steam.burst(j.obj.position, 12, 0.6);
-        if (u > 0.72) {
-          const r = (u - 0.72) / 0.28;
-          j.obj.position.z = THREE.MathUtils.lerp(-70, -40, r);
-        }
-        if (j.t > 6.2) freeJet(j);
-      }
-    }
-  }
-
-  return { applyState, update, launchFromCat, recoverLanding, heli };
+  return {
+    applyState, update, heli, jets,
+    launchFromCat: () => launch(), recoverLanding: () => land(),
+    forceLand, forceLaunch: () => startLaunch(),
+  };
 }

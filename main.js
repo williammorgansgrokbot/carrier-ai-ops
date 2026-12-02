@@ -41,7 +41,8 @@ document.getElementById('scene').appendChild(renderer.domElement);
 const labelsEl = document.getElementById('labels');
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.4, 6000);
+const baseFov = () => (innerWidth / innerHeight < 0.8 ? 64 : 46);
+const camera = new THREE.PerspectiveCamera(baseFov(), innerWidth / innerHeight, 0.4, 6000);
 // 3/4 view from aft-starboard, ship filling the frame
 camera.position.set(102, 42, -118);
 
@@ -62,7 +63,7 @@ controls.enablePan = true;
 controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
 const SHOTS = {
-  island: { pos: [42, 38, -52], tgt: [20.5, 28, -18] },
+  island: { pos: [62, 46, -70], tgt: [18, 34, -16] },
   deck: { pos: [10, 32, -48], tgt: [0, 18.6, 10] },
   bow: { pos: [22, 12, 232], tgt: [0, 9, 155] },
   stern: { pos: [28, 14, -236], tgt: [0, 10, -150] },
@@ -70,6 +71,14 @@ const SHOTS = {
   top: { pos: [8, 310, 20], tgt: [0, 0, 10] },
   underside: { pos: [-40, 8.5, 40], tgt: [-28, 16, 20] },
   jets: { pos: [36, 24, 22], tgt: [16, 19.2, 52] },
+  closeup: { pos: [36, 30, -40], tgt: [19, 29, -16] },
+  land: { pos: [-84, 30, -236], tgt: [0, 24, -176] },
+  trap: { pos: [-36, 30, -30], tgt: [-4, 19, -76] },
+  cat: { pos: [34, 25, 118], tgt: [8, 19.5, 80] },
+  taxi: { pos: [14, 36, -86], tgt: [-22, 18.5, -18] },
+  pad: { pos: [44, 30, -104], tgt: [16, 23, -72] },
+  elev0: { pos: [64, 24, 50], tgt: [24, 12, 78] },
+  elev1: { pos: [-64, 17, 36], tgt: [-24, 12, 4] },
 };
 const SHOT = Q.get('shot');
 if (SHOT && SHOTS[SHOT]) {
@@ -79,6 +88,7 @@ if (SHOT && SHOTS[SHOT]) {
 
 const TOUR = [
   { dur: 9, pos: [102, 42, -118], tgt: [4, 15, 12] },
+  { dur: 7, pos: [-52, 26, -150], tgt: [-6, 19, -96] },
   { dur: 8, pos: [28, 11, 228], tgt: [0, 10, 155] },
   { dur: 8, pos: [48, 36, -55], tgt: [20, 26, -18] },
   { dur: 8, pos: [8, 26, -20], tgt: [-6, 18.5, -40] },
@@ -360,13 +370,34 @@ function layoutPanels(dt) {
   const safeL = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-l')) || 0;
   const safeR = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-r')) || 0;
   const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-b')) || 0;
-  const topMin = 8 + safeT + (MOBILE ? 58 : 76);
+  const topMin = 8 + safeT + (MOBILE ? 84 : 76);
   const botMax = innerHeight - (MOBILE ? 128 : 86) - safeB;
   const marginL = 10 + safeL;
   const marginR = 10 + safeR;
   const leftItems = [];
   const rightItems = [];
   const segs = [];
+  if (MOBILE) {
+    // compact two-column chip grid under the header, no leader lines
+    const keys = Object.keys(panels);
+    const gap = 6;
+    const colW = Math.floor((innerWidth - marginL - marginR - gap) / 2);
+    let row = 0, col = 0, rowH = 0, y = topMin;
+    keys.forEach((k) => {
+      const P = panels[k];
+      P.div.style.display = 'block';
+      P.div.style.width = colW + 'px';
+      P.div.style.maxWidth = colW + 'px';
+      const h = P.div.offsetHeight || 34;
+      P.div.style.left = (col ? marginL + colW + gap : marginL) + 'px';
+      P.div.style.top = y + 'px';
+      rowH = Math.max(rowH, h);
+      col++;
+      if (col > 1) { col = 0; row++; y += rowH + gap; rowH = 0; }
+    });
+    leadersSvg.innerHTML = '';
+    return;
+  }
   for (const k in panels) {
     const P = panels[k];
     _v.copy(cv.focus[k]).project(camera);
@@ -375,8 +406,8 @@ function layoutPanels(dt) {
     if (!on) continue;
     const x = (_v.x + 1) / 2 * innerWidth;
     const y = (1 - _v.y) / 2 * innerHeight;
-    const dockLeft = (k === 'B' || k === 'D') || (k !== 'C' && k !== 'E' && x < innerWidth * 0.5);
-    (dockLeft ? leftItems : rightItems).push({ P, x, y, k });
+    const inView = Math.abs(_v.x) < 0.98 && Math.abs(_v.y) < 0.98;
+    (x < innerWidth * 0.5 ? leftItems : rightItems).push({ P, x, y, k, inView });
   }
   function placeSide(items, leftSide) {
     items.sort((a, b) => a.y - b.y);
@@ -402,15 +433,15 @@ function layoutPanels(dt) {
       const x1 = Math.max(marginL, Math.min(innerWidth - marginR, it.x));
       const y1 = Math.max(topMin, Math.min(botMax, it.y));
       const mid = leftSide ? x0 + 18 : x0 - 18;
-      segs.push({ color: AREA[it.k].color, x0, y0, mid, x1, y1 });
+      if (it.inView) segs.push({ color: AREA[it.k].color, x0, y0, mid, x1, y1 });
     }
   }
   placeSide(leftItems, true);
   placeSide(rightItems, false);
   let html = '';
   for (const s of segs) {
-    html += `<path d="M${s.x0.toFixed(1)},${s.y0.toFixed(1)} H${s.mid.toFixed(1)} L${s.x1.toFixed(1)},${s.y1.toFixed(1)}" fill="none" stroke="${s.color}" stroke-opacity="0.7" stroke-width="1.2"/>`;
-    html += `<circle cx="${s.x1.toFixed(1)}" cy="${s.y1.toFixed(1)}" r="2.4" fill="${s.color}" fill-opacity="0.9"/>`;
+    html += `<path d="M${s.x0.toFixed(1)},${s.y0.toFixed(1)} H${s.mid.toFixed(1)} L${s.x1.toFixed(1)},${s.y1.toFixed(1)}" fill="none" stroke="${s.color}" stroke-opacity="0.42" stroke-width="1" stroke-dasharray="3 3"/>`;
+    html += `<circle cx="${s.x1.toFixed(1)}" cy="${s.y1.toFixed(1)}" r="2.2" fill="none" stroke="${s.color}" stroke-opacity="0.85" stroke-width="1.2"/>`;
   }
   leadersSvg.innerHTML = html;
 }
@@ -502,19 +533,34 @@ function updateCamera(t, dt) {
     a.tgt[1] + (b.tgt[1] - a.tgt[1]) * ease,
     a.tgt[2] + (b.tgt[2] - a.tgt[2]) * ease,
   );
+  if (PORTRAIT()) want.sub(tgt).multiplyScalar(1.2).add(tgt);
   camera.position.lerp(want, 1 - Math.exp(-dt * 0.85));
   controls.target.lerp(tgt, 1 - Math.exp(-dt * 0.95));
 }
+function PORTRAIT() { return innerWidth / innerHeight < 0.8; }
 
 const clock = new THREE.Clock();
 let tAcc = 0, pollT = 0, frames = 0;
-window.__carrier = { ready: false, frames: 0, night: NIGHT, dusk: DUSK, tod: TOD, public: PUBLIC };
+const STILL = Q.get('still') === '1';
+window.__carrier = {
+  _cv: () => cv, _ops: () => ops,
+  ready: false, frames: 0, night: NIGHT, dusk: DUSK, tod: TOD, public: PUBLIC,
+  // deterministic stepping for screenshots / debugging
+  advance(sec, step = 1 / 30) {
+    for (let s = 0; s < sec; s += step) { tAcc += step; updateCarrier(cv, step, tAcc, lastFlags); ops.update(step, tAcc); }
+    return ops.jets.map((j) => j.mode);
+  },
+  forceLand() { ops.forceLand(); return true; },
+  forceLaunch() { ops.forceLaunch(); return true; },
+  heli(on) { ops.applyState({ sources: { qwen4b: { busy: !!on } }, machines: {}, events: [] }); return true; },
+  jets() { return ops.jets.map((j) => ({ mode: j.mode, p: j.obj.position.toArray().map((v) => +v.toFixed(2)) })); },
+};
 
 function frame() {
   const dt = Math.min(0.05, clock.getDelta());
   tAcc += dt; pollT -= dt;
   if (!cv || !ops) { requestAnimationFrame(frame); return; }
-  if (pollT <= 0) { pollT = DEMO ? 1.0 : 1.5; poll(); }
+  if (pollT <= 0 && !STILL) { pollT = DEMO ? 1.0 : 1.5; poll(); }
   ocean.update(tAcc, camera);
   if (gradePass) gradePass.uniforms.uTime.value = tAcc;
   updateCarrier(cv, dt, tAcc, lastFlags);
@@ -564,6 +610,7 @@ boot();
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
+  camera.fov = baseFov();
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
   if (composer) composer.setSize(innerWidth, innerHeight);
