@@ -271,8 +271,8 @@ function loftHull(low) {
     { z: 146, keel: -8.8, wl: 11.6, mid: 13.6, sh: 18.8, sy: 18.48, bulb: 0.3 },
     { z: 158, keel: -7.0, wl: 7.8, mid: 9.6, sh: 14.6, sy: 18.32, bulb: 0.75 },
     { z: 166, keel: -5.4, wl: 5.0, mid: 6.6, sh: 9.6, sy: 17.7, bulb: 1.05 },
-    { z: 171, keel: -6.6, wl: 4.0, mid: 3.4, sh: 2.4, sy: 11.2, bulb: 1.05 },
-    { z: 175.5, keel: -4.8, wl: 2.6, mid: 2.0, sh: 0.7, sy: 6.8, bulb: 0.9 },
+    { z: 171, keel: -6.6, wl: 3.6, mid: 2.4, sh: 0.9, sy: 15.8, bulb: 1.05 },
+    { z: 175.5, keel: -4.8, wl: 2.2, mid: 1.0, sh: 0.3, sy: 8.4, bulb: 0.9 },
     { z: 178.8, keel: -2.0, wl: 0.7, mid: 0.55, sh: 0.18, sy: 2.8, bulb: 0.35 },
   ];
   const steps = low ? 10 : 14;
@@ -378,10 +378,11 @@ function loftHull(low) {
     const a = rings[r], b = rings[r + 1];
     const ua = (stations[r].z - z0) / span, ub = (stations[r + 1].z - z0) / span;
     const base = pos.length / 3;
-    push(a[si], ua, 1, a[si].y);
-    push(a[pi], ua, 1, a[pi].y);
-    push(b[si], ub, 1, b[si].y);
-    push(b[pi], ub, 1, b[pi].y);
+    // colour the cap as upper hull grey (not boot-top) even where the stem sheer dips low
+    push(a[si], ua, 1, 18);
+    push(a[pi], ua, 1, 18);
+    push(b[si], ub, 1, 18);
+    push(b[pi], ub, 1, 18);
     idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
   }
 
@@ -1286,11 +1287,12 @@ export function buildCarrier(scene, opts = {}) {
 
   // crane aft
   const crane = new THREE.Group();
-  crane.position.set(-18, DECK_Y, -140);
+  crane.position.set(25.5, DECK_Y, -126);
+  crane.rotation.y = Math.PI;
   const craneMat = mat(0x4f565d, { roughness: 0.5, metalness: 0.3 });
   crane.add(box(craneMat, 0, 1.4, 0, 2.6, 2.8, 2.6));
   crane.add(box(dark, 0, 2.2, 1.31, 1.6, 0.9, 0.06));
-  const boom = box(craneMat, 0, 5.4, 5.6, 0.34, 0.34, 15, -0.5, 0, 0);
+  const boom = box(craneMat, 0, 2.2, 5.4, 0.34, 0.34, 9, 0, 0, 0); // stowed flat
   crane.add(boom);
   root.add(crane);
 
